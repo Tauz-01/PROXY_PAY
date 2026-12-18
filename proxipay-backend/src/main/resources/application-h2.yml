@@ -1,0 +1,37 @@
+# Local dev profile that runs the backend on an embedded H2 file database
+# instead of PostgreSQL. Start with:
+#   mvn spring-boot:run -Dspring-boot.run.profiles=h2
+# or:
+#   java -jar target\proxipay-backend-0.0.1-SNAPSHOT.jar --spring.profiles.active=h2
+# Data is stored in .\data\proxipay.mv.db and survives restarts.
+# Uses port 8081 by default because Apache/XAMPP commonly occupies 8080.
+server:
+  port: ${SERVER_PORT:8081}
+
+# One INFO line per /api/** call (method, path, status, duration, auth/terminal
+# header presence) is written by RequestLoggingFilter to this console log.
+logging:
+  level:
+    com.proxipay.backend.config.RequestLoggingFilter: INFO
+
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:h2:file:./data/proxipay;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH}
+    driver-class-name: org.h2.Driver
+    username: ${DB_USERNAME:sa}
+    password: ${DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      minimum-idle: 1
+      connection-timeout: 30000
+
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: ${JPA_DDL_AUTO:update}
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+        format_sql: false
+    show-sql: ${JPA_SHOW_SQL:false}

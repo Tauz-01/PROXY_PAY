@@ -1,0 +1,21 @@
+# Ignore npm-global if referenced
+npm-global/
+/npm-global
+
+# Build output directories & caches
+**/build/
+**/.gradle/
+**/target/
+**/.idea/
+**/.freebuff/
+**/*.iml
+**/*.log
+**/*.err
+**/local.properties
+**/secrets.h
+**/.DS_Store
+**/.vscode/
+
+# OS and IDE files
+.DS_Store
+Thumbs.db

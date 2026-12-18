@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Card emulation: the phone can act as the tap card for an ISO-DEP terminal reader. -->
+    <uses-permission android:name="android.permission.NFC" />
+
+    <!-- NFC is optional so the app still installs on emulators / NFC-less phones
+         (the Pay screen then falls back to the serial "Copy token" flow). -->
+    <uses-feature
+        android:name="android.hardware.nfc"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.nfc.hce"
+        android:required="false" />
+
+    <!-- usesCleartextTraffic allows plain http:// to the local dev backend. Use HTTPS in production. -->
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_app"
+        android:label="ProxiPay"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.ProxiPay"
+        android:usesCleartextTraffic="true">
+
+        <activity
+            android:name=".SplashActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".SignUpActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".HomeActivity" android:exported="false" />
+        <activity android:name=".AddMoneyActivity" android:exported="false" />
+        <activity android:name=".FakeUpiActivity" android:exported="false" />
+        <activity android:name=".SuccessActivity" android:exported="false" />
+        <activity android:name=".HistoryActivity" android:exported="false" />
+        <activity android:name=".PayActivity" android:exported="false" />
+        <activity android:name=".ProfileActivity" android:exported="false" />
+        <activity android:name=".CardsActivity" android:exported="false" />
+
+        <!--
+          HCE endpoint that exposes the single-use tap token to an
+          ISO-DEP-capable terminal reader (e.g. PN532; the HW-147C/Si512
+          firmware uses the serial TOKEN flow instead). Exported because the
+          NFC system service binds to it, and
+          protected with BIND_NFC_SERVICE so only that system service can.
+          It serves a token only while HceTokenVault holds a live token, which
+          happens right after the fingerprint confirmation on the Pay screen.
+        -->
+        <service
+            android:name=".TapTokenHceService"
+            android:exported="true"
+            android:permission="android.permission.BIND_NFC_SERVICE">
+            <intent-filter>
+                <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.nfc.cardemulation.host_apdu_service"
+                android:resource="@xml/apduservice" />
+        </service>
+
+        <!--
+          HCE endpoint that makes the phone itself act as a ProxiPay NFC card.
+          AID F0010203040506 is in the "payment" category so ProxiPay appears
+          in Android's Default NFC app / default payment app settings.
+          READ BINARY returns the phone's persistent virtual card UID (ASCII
+          hex) for the existing terminal registration/payment flows.
+        -->
+        <service
+            android:name=".ProxiPayCardHceService"
+            android:exported="true"
+            android:permission="android.permission.BIND_NFC_SERVICE">
+            <intent-filter>
+                <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.nfc.cardemulation.host_apdu_service"
+                android:resource="@xml/apduservice_card" />
+        </service>
+    </application>
+</manifest>

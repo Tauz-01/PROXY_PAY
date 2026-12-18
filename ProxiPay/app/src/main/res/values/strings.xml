@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ProxiPay</string>
+
+    <!-- NFC/HCE card emulation -->
+    <string name="hce_service_description">ProxiPay tap token</string>
+    <string name="hce_aid_group_description">ProxiPay tap token (NFC terminal)</string>
+    <string name="hce_card_service_description">ProxiPay card (phone as NFC card)</string>
+    <string name="hce_card_aid_group_description">ProxiPay virtual NFC card</string>
+</resources>

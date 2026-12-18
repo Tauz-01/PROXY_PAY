@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="white">#FFFFFFFF</color>
+    <color name="bg_dark">#0A0A1F</color>
+    <color name="surface">#16163A</color>
+    <color name="surface_alt">#1F1F4D</color>
+    <color name="purple">#7C4DFF</color>
+    <color name="purple_light">#B79CFF</color>
+    <color name="pink">#FF4D8D</color>
+    <color name="text_secondary">#B0B3D6</color>
+    <color name="green">#3DDC97</color>
+    <color name="red">#FF6B6B</color>
+</resources>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  HCE routing table for the ProxiPay phone-as-card endpoint.
+
+  AID F0010203040506 = ProxiPay virtual card. Category "payment" makes
+  ProxiPay selectable in Android's Default NFC app / default payment app
+  settings. The terminal reader selects this AID and reads the virtual card
+  UID (ASCII hex) using ISO 7816-4 READ BINARY.
+-->
+<host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:apduServiceBanner="@drawable/ic_app"
+    android:description="@string/hce_card_service_description"
+    android:requireDeviceUnlock="false">
+
+    <aid-group
+        android:category="payment"
+        android:description="@string/hce_card_aid_group_description">
+        <aid-filter android:name="F0010203040506" />
+    </aid-group>
+</host-apdu-service>

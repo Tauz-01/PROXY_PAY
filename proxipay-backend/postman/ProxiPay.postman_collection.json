@@ -1,0 +1,544 @@
+{
+  "info": {
+    "name": "ProxiPay Backend (Phase 1 + NFC Terminal)",
+    "description": "ProxiPay Spring Boot backend. Run the requests in order: Register -> Add money -> Register terminal -> Create tap token -> Terminal payment. The collection stores the JWT, terminal credentials and tap token in collection variables automatically.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8080" },
+    { "key": "phone", "value": "" },
+    { "key": "userToken", "value": "" },
+    { "key": "terminalId", "value": "" },
+    { "key": "terminalKey", "value": "" },
+    { "key": "tapToken", "value": "" },
+    { "key": "paymentReference", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "GET /api/health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/health",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "health"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('backend is up', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Register",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('phone', '9' + String(Date.now()).slice(-9));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('user registered', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('userToken', body.token);",
+                  "pm.test('wallet starts at zero', function () {",
+                  "    pm.expect(body.wallet.balance).to.eql(0);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Ravi Kumar\",\n  \"phone\": \"{{phone}}\",\n  \"age\": 22,\n  \"password\": \"Password@123\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/register",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "register"]
+            }
+          }
+        },
+        {
+          "name": "Login",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('login succeeded', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.collectionVariables.set('userToken', pm.response.json().token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"{{phone}}\",\n  \"password\": \"Password@123\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "login"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Profile",
+      "item": [
+        {
+          "name": "Get profile",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/profile",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "profile"]
+            }
+          }
+        },
+        {
+          "name": "Update profile",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Ravi Kumar\",\n  \"age\": 23\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/profile",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "profile"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Wallet",
+      "item": [
+        {
+          "name": "Get wallet",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/wallet",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "wallet"]
+            }
+          }
+        },
+        {
+          "name": "Create wallet (idempotent)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/wallet",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "wallet"]
+            }
+          }
+        },
+        {
+          "name": "Add money",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('top-up succeeded', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql('SUCCESS');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"amount\": 500.00,\n  \"provider\": \"UPI\",\n  \"clientRequestId\": \"TOPUP-{{$timestamp}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/wallet/add-money",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "wallet", "add-money"]
+            }
+          }
+        },
+        {
+          "name": "Transaction history",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/wallet/transactions?page=0&size=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "wallet", "transactions"],
+              "query": [
+                { "key": "page", "value": "0" },
+                { "key": "size", "value": "20" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get card controls",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/wallet/controls",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "wallet", "controls"]
+            }
+          }
+        },
+        {
+          "name": "Update card controls",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"blocked\": false,\n  \"dailyLimit\": 1000.00\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/wallet/controls",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "wallet", "controls"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Terminals",
+      "item": [
+        {
+          "name": "Register terminal",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('terminal registered', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('terminalId', body.terminalId);",
+                  "pm.collectionVariables.set('terminalKey', body.apiKey);",
+                  "pm.test('apiKey is shown once', function () {",
+                  "    pm.expect(body.apiKey).to.be.a('string').and.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Cafe Counter\",\n  \"location\": \"MG Road\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/terminals",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "terminals"]
+            }
+          }
+        },
+        {
+          "name": "List terminals",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/terminals",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "terminals"]
+            }
+          }
+        },
+        {
+          "name": "Get terminal",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/terminals/{{terminalId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "terminals", "{{terminalId}}"]
+            }
+          }
+        },
+        {
+          "name": "Deactivate terminal",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"INACTIVE\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/terminals/{{terminalId}}/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "terminals", "{{terminalId}}", "status"]
+            }
+          }
+        },
+        {
+          "name": "Activate terminal",
+          "request": {
+            "method": "PATCH",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"ACTIVE\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/terminals/{{terminalId}}/status",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "terminals", "{{terminalId}}", "status"]
+            }
+          }
+        },
+        {
+          "name": "Rotate terminal key",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('key rotated', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.collectionVariables.set('terminalKey', pm.response.json().apiKey);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/terminals/{{terminalId}}/rotate-key",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "terminals", "{{terminalId}}", "rotate-key"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "NFC Payments",
+      "item": [
+        {
+          "name": "Create customer tap token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('tap token created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('tapToken', body.token);",
+                  "pm.test('tap token expires quickly', function () {",
+                  "    pm.expect(body.expiresInSeconds).to.be.at.most(300);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{userToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"maxAmount\": 500.00,\n  \"ttlSeconds\": 120,\n  \"terminalId\": \"{{terminalId}}\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/payments/tap-tokens",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "payments", "tap-tokens"]
+            }
+          }
+        },
+        {
+          "name": "Terminal payment (ESP32)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('paymentReference', 'ORDER-' + Date.now());"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('terminal authenticated', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('payment succeeded', function () {",
+                  "    pm.expect(body.status).to.eql('SUCCESS');",
+                  "    pm.expect(body.reason).to.eql('PAYMENT_SUCCESS');",
+                  "});",
+                  "console.log('OLED:', body.displayMessage);",
+                  "console.log('TTS:', body.announceMessage);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Terminal-Id", "value": "{{terminalId}}" },
+              { "key": "X-Terminal-Key", "value": "{{terminalKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"terminalId\": \"{{terminalId}}\",\n  \"paymentReference\": \"{{paymentReference}}\",\n  \"amount\": 100.00,\n  \"customerToken\": \"{{tapToken}}\",\n  \"nfcUid\": \"04A1B2C3D4E5\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/terminal/payments",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "terminal", "payments"]
+            }
+          }
+        },
+        {
+          "name": "Terminal payment (duplicate retry)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "pm.test('duplicate detected', function () {",
+                  "    pm.expect(body.status).to.eql('DUPLICATE');",
+                  "    pm.expect(body.duplicate).to.be.true;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Terminal-Id", "value": "{{terminalId}}" },
+              { "key": "X-Terminal-Key", "value": "{{terminalKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"terminalId\": \"{{terminalId}}\",\n  \"paymentReference\": \"{{paymentReference}}\",\n  \"amount\": 100.00,\n  \"customerToken\": \"{{tapToken}}\",\n  \"nfcUid\": \"04A1B2C3D4E5\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/terminal/payments",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "terminal", "payments"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
