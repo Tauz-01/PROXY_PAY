@@ -31,6 +31,7 @@ public class CardsAdapter extends RecyclerView.Adapter<CardsAdapter.VH> {
     private final List<ApiModels.RegisteredCard> items = new ArrayList<>();
     private final Listener listener;
     private boolean actionsEnabled = true;
+    private double walletBalance = 0.0;
 
     public CardsAdapter(Listener listener) {
         this.listener = listener;
@@ -40,6 +41,13 @@ public class CardsAdapter extends RecyclerView.Adapter<CardsAdapter.VH> {
         items.clear();
         if (cards != null) items.addAll(cards);
         notifyDataSetChanged();
+    }
+
+    /** Wallet amount shared by all linked cards, displayed on each card row. */
+    public void setBalance(double balance) {
+        if (walletBalance == balance) return;
+        walletBalance = balance;
+        notifyItemRangeChanged(0, items.size());
     }
 
     /** Disables/enables every row action while a card request is in flight. */
@@ -67,6 +75,7 @@ public class CardsAdapter extends RecyclerView.Adapter<CardsAdapter.VH> {
 
         String uid = card.uid == null || card.uid.isEmpty() ? "\u2014" : card.uid;
         h.tvUid.setText("UID " + uid);
+        h.tvAmount.setText("Amount: " + Store.rupeesWithPaise(walletBalance));
 
         if (active) {
             h.tvStatus.setText("Active");
@@ -126,13 +135,14 @@ public class CardsAdapter extends RecyclerView.Adapter<CardsAdapter.VH> {
     }
 
     static class VH extends RecyclerView.ViewHolder {
-        TextView tvLabel, tvUid, tvStatus, tvMeta;
+        TextView tvLabel, tvUid, tvAmount, tvStatus, tvMeta;
         MaterialButton btnToggle, btnRename, btnDelete;
 
         VH(@NonNull View v) {
             super(v);
             tvLabel = v.findViewById(R.id.tvLabel);
             tvUid = v.findViewById(R.id.tvUid);
+            tvAmount = v.findViewById(R.id.tvAmount);
             tvStatus = v.findViewById(R.id.tvStatus);
             tvMeta = v.findViewById(R.id.tvMeta);
             btnToggle = v.findViewById(R.id.btnToggle);

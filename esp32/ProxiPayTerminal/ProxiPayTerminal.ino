@@ -1,17 +1,20 @@
 /*
-  ProxiPay ESP32 + HW-147C (Si512) NFC terminal firmware
-  ------------------------------------------------------
+  ProxiPay ESP32 + HW-147C (Si512) ALL-IN-ONE firmware
+  ----------------------------------------------------
+  One sketch for phone NFC payments, physical-card payments and Gooption NFC
+  card/tag writing + reading.
+
   The HW-147C V0.0.1 is NOT a PN532. It is an Si512 / PN512-RC522-compatible
   frontend that answers on I2C address 0x28. This sketch talks to its registers
   directly (no PN532 library, no MFRC522 library).
 
-  Flow (automatic, no serial token, no card registration needed):
+  FLOW A - Phone NFC payment (automatic, no serial token, no card registration):
     1. Connect to Wi-Fi.
     2. In the Android app: Pay -> Confirm with fingerprint. The app creates
        a short-lived single-use tap token and watches the wallet for the new
        payment.
     3. The ESP32 polls GET /api/terminal/pending-tap-token (terminal headers)
-       every second. As soon as the fingerprint is confirmed it picks up the
+       every 150 ms. As soon as the fingerprint is confirmed it picks up the
        token automatically; the OLED shows TAP PHONE NOW.
     4. Tap the phone (or any ISO14443A card) on the HW-147C. The ESP32 reads
        the UID and calls POST /api/terminal/payments with the picked-up
@@ -22,7 +25,7 @@
     6. No preset amount: enter the amount in the app (phone flow) or send
        AMT <amount> over Serial for card-only taps.
 
-  Physical registered cards still work too (no phone needed once linked):
+  FLOW B - Physical registered cards (no phone needed once linked):
     Tap a registered card without a pending phone token -> nfcUid-only
     registered-card payment.
 
@@ -30,6 +33,18 @@
     1. In the app: Pay -> First time? Set up a card -> Copy token.
     2. Serial Monitor: REGISTER <tapToken>
     3. Tap the card once on the HW-147C -> POST /api/terminal/cards.
+
+  FLOW C - Gooption NFC card/tag writer + reader (NTAG213/215/216, Type 2):
+    Write merchant/amount/tagId as NDEF JSON onto a tag; the phone app
+    (Home -> Gooption Card & Tag) reads the tag, auto-fills the details and
+    pays from the wallet.
+      SET <merchant>|<amount>|<tagId>   e.g. SET Gooption Cafe|125.50|TAG-001
+      TAGWRITE                          one-shot: next NTAG tap is written
+      TAGWRITER                         enter continuous tag-writer mode
+      TERMINAL                          back to terminal payment mode
+      TAGSHOW                           print current Gooption payload
+    In terminal mode, tapping an NTAG tag (when no phone token is armed) just
+    reads and shows its Gooption details on OLED/serial; it never charges it.
 
   Legacy/manual token flow (still supported):
     TOKEN <tapToken>   then tap a card (or send PAY).
@@ -44,7 +59,8 @@
     - U8g2 (by oliver)
     - ArduinoJson (v7.x)
     - DFRobotDFPlayerMini (optional, only if USE_DFPLAYER is 1)
-    (Wire and WiFi/HTTPClient ship with the ESP32 core.)
+    (Wire and WiFi/HTTPClient ship with the ESP32 core. Gooption tag
+     read/write uses only Wire + this register driver.)
 
   Wiring (ESP32 DevKit V1 / classic ESP32):
     HW-147C (I2C mode): SDA -> GPIO21, SCL -> GPIO22, VCC -> 3V3, GND -> GND
@@ -65,11 +81,15 @@
 #include <ArduinoJson.h>
 
 // ======================= EDIT THESE 5 VALUES =======================
-#define WIFI_SSID     "ZTE-2.4G"                 // must be 2.4 GHz Wi-Fi
-#define WIFI_PASS     "12345678"
-#define BACKEND_URL   "http://192.168.1.7:8081"  // PC LAN IP + port, no trailing slash
+// Primary network (the PC and phone hotspot). ESP32 needs a 2.4 GHz SSID.
+#define WIFI_SSID     "Taus 143"
+#define WIFI_PASS     "123456789"
+#define BACKEND_URL   "http://10.102.67.187:8081"  // PC LAN IP + port, no trailing slash
 #define TERMINAL_ID   "TML-41C5D4C5C22B"
 #define TERMINAL_KEY  "JJ232gdgapsQYftWjLg2VBVrOvS--QoptLKf0h6bJTE"
+// Fallback 2.4 GHz router used previously (tried automatically if primary fails).
+
+#define BACKEND_URL_2 "http://192.168.1.7:8081"
 // ===================================================================
 
 // Set to 1 after connecting a DFPlayer Mini (track 0001.mp3 = success announcement).
@@ -102,14 +122,39 @@ String paymentReference = "";
 // No preset amount. The phone flow sets this from the amount entered in the
 // app; card-only taps need a one-time "AMT <amount>" over Serial.
 double saleAmount = 0.0;
+// True when saleAmount came from the phone tap token (cleared after payment)
+// rather than from a serial AMT command (kept for card-only taps).
+bool amountFromToken = false;
 
 // Auto pickup of the tap token created by the phone app after fingerprint.
 // Fast polling keeps the tap-to-payment delay low.
-const unsigned long TOKEN_POLL_INTERVAL_MS = 150UL;
+const unsigned long TOKEN_POLL_INTERVAL_MS = 200UL;
 unsigned long customerTokenExpiresAt = 0;
 unsigned long lastTokenPollAt = 0;
 unsigned long suppressIdleDisplayUntil = 0;
 bool tokenWaitShown = false;
+
+// Backend discovery: first try the configured URLs, then (if the PC IP
+// changed) scan the local /24 subnet on TCP port 8081 for /api/health.
+String resolvedBackendUrl = "";
+unsigned long lastWifiAttemptAt = 0;
+unsigned long lastDiscoveryAt = 0;
+int consecutiveBackendFailures = 0;
+const uint16_t BACKEND_PORT = 8081;
+
+// ---- Gooption tag writer / reader state ----
+enum TagMode {
+  TAG_MODE_TERMINAL = 0,  // phone / card payments + idle Gooption tag reading
+  TAG_MODE_WRITER = 1     // every NTAG/Ultralight tap gets the Gooption payload
+};
+TagMode tagMode = TAG_MODE_TERMINAL;
+bool tagWriteOnce = false;   // one-shot write armed by TAGWRITE
+
+String gooptionMerchant = "Gooption Cafe";
+String gooptionAmount = "50.00";
+String gooptionTagId = "GOOPTION-001";
+
+String newPaymentReference();
 
 // ---------- OLED helpers ----------
 String clip(const String &s, size_t maxLen) {
@@ -144,34 +189,135 @@ void showDisplayMessage(const String &message) {
 }
 
 // ---------- Wi-Fi ----------
-void ensureWiFi() {
-  if (WiFi.status() == WL_CONNECTED) return;
-  showDisplayMessage("CONNECTING WIFI\n" + clip(String(WIFI_SSID), 21));
+bool connectWiFi(const char *ssid, const char *pass, uint32_t timeoutMs) {
   Serial.print("Connecting to Wi-Fi ");
-  Serial.println(WIFI_SSID);
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.println(ssid);
+  WiFi.disconnect(true);
+  delay(150);
+  WiFi.begin(ssid, pass);
   uint32_t start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
+  while (WiFi.status() != WL_CONNECTED && millis() - start < timeoutMs) {
     delay(300);
     Serial.print(".");
   }
   Serial.println();
-  if (WiFi.status() == WL_CONNECTED) {
-    WiFi.setSleep(false); // keep the radio hot for low-latency payment requests
-    Serial.print("Wi-Fi connected. ESP32 IP: ");
-    Serial.println(WiFi.localIP());
-    showDisplayMessage("WIFI OK\n" + WiFi.localIP().toString() + "\nReady to pay");
-  } else {
-    Serial.println("Wi-Fi FAILED. Check WIFI_SSID/WIFI_PASS and use a 2.4 GHz network.");
-    showDisplayMessage("WIFI FAILED\nCheck secrets.h\n2.4 GHz only");
-  }
+  return WiFi.status() == WL_CONNECTED;
+}
+
+bool backendHealthy(const String &base) {
+  if (WiFi.status() != WL_CONNECTED) return false;
+  WiFiClient client;
+  HTTPClient http;
+  http.setTimeout(700);
+  if (!http.begin(client, base + "/api/health")) return false;
+  int code = http.GET();
+  http.end();
+  return code == 200;
+}
+
+String configuredBackendUrl() {
+  String connected = WiFi.SSID();
+  String base = (connected == String(WIFI_SSID)) ? String(BACKEND_URL) : String(BACKEND_URL_2);
+  while (base.endsWith("/")) base.remove(base.length() - 1);
+  return base;
 }
 
 String backendBaseUrl() {
-  String base = String(BACKEND_URL);
-  while (base.endsWith("/")) base.remove(base.length() - 1);
-  return base;
+  if (resolvedBackendUrl.length() > 0) return resolvedBackendUrl;
+  return configuredBackendUrl();
+}
+
+// Finds the PC backend on the current Wi-Fi network. Configured URLs are tried
+// first (fast); if the PC's DHCP address changed, scan the local /24 subnet.
+void resolveBackend(bool force) {
+  if (!force && resolvedBackendUrl.length() > 0) return;
+  resolvedBackendUrl = "";
+  if (WiFi.status() != WL_CONNECTED) return;
+  lastDiscoveryAt = millis();
+
+  String candidates[3] = {
+    configuredBackendUrl(),
+    String(BACKEND_URL),
+    String(BACKEND_URL_2)
+  };
+  for (uint8_t i = 0; i < 3; i++) {
+    String base = candidates[i];
+    while (base.endsWith("/")) base.remove(base.length() - 1);
+    bool duplicate = false;
+    for (uint8_t j = 0; j < i; j++) {
+      if (candidates[j] == base) duplicate = true;
+    }
+    if (duplicate || base.length() == 0) continue;
+    if (backendHealthy(base)) {
+      resolvedBackendUrl = base;
+      Serial.print("Backend found: ");
+      Serial.println(resolvedBackendUrl);
+      return;
+    }
+  }
+
+  // Configured IPs did not answer (PC IP changed). Scan this subnet on 8081.
+  Serial.println("Configured backend unreachable. Scanning local network for PC...");
+  showDisplayMessage("SEARCHING PC\nSame Wi-Fi needed\n2.4 GHz only");
+  IPAddress local = WiFi.localIP();
+  for (int host = 1; host <= 254; host++) {
+    if (host == local[3]) continue;
+    IPAddress candidate(local[0], local[1], local[2], host);
+    WiFiClient probe;
+    if (!probe.connect(candidate, BACKEND_PORT, 60)) {
+      probe.stop();
+      continue;
+    }
+    probe.stop();
+    String base = "http://" + candidate.toString() + ":" + String(BACKEND_PORT);
+    if (backendHealthy(base)) {
+      resolvedBackendUrl = base;
+      Serial.print("Backend discovered on LAN: ");
+      Serial.println(resolvedBackendUrl);
+      return;
+    }
+  }
+  Serial.println("Backend NOT found on this Wi-Fi. ESP32, PC and phone must be on the same 2.4 GHz network.");
+}
+
+void ensureWiFi() {
+  if (WiFi.status() == WL_CONNECTED) {
+    if (resolvedBackendUrl.length() == 0 && millis() - lastDiscoveryAt > 10000UL) {
+      resolveBackend(true);
+    }
+    return;
+  }
+  // Avoid blocking the reader/serial for 30 s on every loop iteration while
+  // the configured Wi-Fi is unavailable.
+  if (lastWifiAttemptAt != 0 && millis() - lastWifiAttemptAt < 5000UL) return;
+  lastWifiAttemptAt = millis();
+  WiFi.mode(WIFI_STA);
+  showDisplayMessage("CONNECTING WIFI\n" + clip(String(WIFI_SSID), 21));
+  bool ok = connectWiFi(WIFI_SSID, WIFI_PASS, 8000);
+  if (!ok) {
+    showDisplayMessage("TRYING WIFI\n" + clip(String(WIFI_SSID_2), 21));
+    ok = connectWiFi(WIFI_SSID_2, WIFI_PASS_2, 8000);
+  }
+  if (ok) {
+    WiFi.setSleep(false); // keep the radio hot for low-latency payment requests
+    lastWifiAttemptAt = 0;
+    Serial.print("Wi-Fi connected: ");
+    Serial.print(WiFi.SSID());
+    Serial.print("  ESP32 IP: ");
+    Serial.println(WiFi.localIP());
+    resolvedBackendUrl = "";
+    resolveBackend(true);
+    if (resolvedBackendUrl.length() > 0) {
+      Serial.print("PC backend ready at ");
+      Serial.println(resolvedBackendUrl);
+      showDisplayMessage("WIFI OK\n" + WiFi.localIP().toString() + "\nPC: " + clip(resolvedBackendUrl, 21));
+    } else {
+      showDisplayMessage("WIFI OK\n" + WiFi.localIP().toString() + "\nPC NOT FOUND");
+    }
+  } else {
+    Serial.println("Wi-Fi FAILED. ESP32 needs a 2.4 GHz network matching the PC/phone (Taus hotspot must be 2.4 GHz or connect all to ZTE-2.4G).");
+    showDisplayMessage("WIFI FAILED\nNeed 2.4 GHz\nCheck SSID/IP");
+  }
 }
 
 // ---------- Auto pickup of the phone-approved tap token ----------
@@ -180,6 +326,8 @@ String backendBaseUrl() {
 void pollPendingTapToken() {
   if (paymentInProgress) return;
   if (registrationToken.length() > 0) return;
+  // Do not let phone-token polling take over OLED while writing tags.
+  if (tagMode == TAG_MODE_WRITER || tagWriteOnce) return;
 
   unsigned long now = millis();
   if (now - lastTokenPollAt < TOKEN_POLL_INTERVAL_MS) return;
@@ -197,13 +345,26 @@ void pollPendingTapToken() {
 
   HTTPClient http;
   String url = backendBaseUrl() + "/api/terminal/pending-tap-token";
-  http.setTimeout(1000);
+  http.setTimeout(500);
   http.setReuse(true);
   if (!http.begin(url)) return;
   http.addHeader("Accept", "application/json");
   http.addHeader("X-Terminal-Id", TERMINAL_ID);
   http.addHeader("X-Terminal-Key", TERMINAL_KEY);
   int code = http.GET();
+
+  if (code <= 0) {
+    http.end();
+    consecutiveBackendFailures++;
+    // PC IP may have changed; re-discover after repeated network failures.
+    if (consecutiveBackendFailures >= 8 && millis() - lastDiscoveryAt > 8000UL) {
+      consecutiveBackendFailures = 0;
+      Serial.println("Backend unreachable. Re-discovering PC on this Wi-Fi...");
+      resolveBackend(true);
+    }
+    return;
+  }
+  consecutiveBackendFailures = 0;
 
   if (code == 200) {
     String payload = http.getString();
@@ -221,6 +382,7 @@ void pollPendingTapToken() {
       // The amount entered in the app is the sale amount for this tap.
       if (maxAmount >= 1.0 && maxAmount <= 10000.0) {
         saleAmount = maxAmount;
+        amountFromToken = true;
       }
       paymentReference = newPaymentReference();
       tokenWaitShown = false;
@@ -264,6 +426,7 @@ void handlePaymentResponse(int httpCode, const String &payload) {
   const char *display = resp["displayMessage"] | "";
   const char *announce = resp["announceMessage"] | "";
   const char *txnRef = resp["transactionReference"] | "";
+  const char *payeeName = resp["terminalName"] | "";
   double balance = resp["balance"] | 0.0;
 
   Serial.print("STATUS: ");
@@ -272,6 +435,8 @@ void handlePaymentResponse(int httpCode, const String &payload) {
   Serial.println(reason);
   Serial.print("MESSAGE: ");
   Serial.println(message);
+  Serial.print("CARD / PAYEE NAME: ");
+  Serial.println(payeeName);
   Serial.print("TRANSACTION: ");
   Serial.println(txnRef);
 
@@ -309,6 +474,11 @@ void handlePaymentResponse(int httpCode, const String &payload) {
   paymentReference = "";
   tokenWaitShown = false;
   suppressIdleDisplayUntil = millis() + 5000UL;
+  if (amountFromToken) {
+    // Phone-token amount is single use; card-only AMT stays until changed.
+    saleAmount = 0.0;
+    amountFromToken = false;
+  }
 }
 
 void processPayment(const String &uidHex) {
@@ -479,24 +649,88 @@ String newPaymentReference() {
   return "ORDER-" + String((uint32_t)esp_random()) + "-" + String((uint32_t)millis());
 }
 
+// ---------- Gooption tag payload helpers ----------
+bool validAmount(const String &raw) {
+  String s = raw;
+  s.trim();
+  if (s.length() == 0) return false;
+  bool dot = false;
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (c == '.') {
+      if (dot) return false;
+      dot = true;
+    } else if (c < '0' || c > '9') {
+      return false;
+    }
+  }
+  float v = s.toFloat();
+  return v >= 1.0 && v <= 10000.0;
+}
+
+String escapeJson(const String &in) {
+  String out = "";
+  for (size_t i = 0; i < in.length(); i++) {
+    char c = in[i];
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += c;
+    } else if (c == '\n') {
+      out += "\\n";
+    } else if (c == '\r') {
+      out += "\\r";
+    } else if (c == '\t') {
+      out += "\\t";
+    } else if ((uint8_t)c >= 0x20) {
+      out += c;
+    }
+  }
+  return out;
+}
+
+String buildGooptionPayloadJson() {
+  String amountClean = gooptionAmount;
+  amountClean.trim();
+  float value = amountClean.toFloat();
+  return "{\"merchant\":\"" + escapeJson(gooptionMerchant)
+         + "\",\"amount\":" + String(value, 2)
+         + ",\"tagId\":\"" + escapeJson(gooptionTagId) + "\"}";
+}
+
+void printTagShow() {
+  Serial.println("---- GOOPTION TAG DATA ----");
+  Serial.print("Merchant: "); Serial.println(gooptionMerchant);
+  Serial.print("Amount:   Rs."); Serial.println(gooptionAmount);
+  Serial.print("Tag ID:   "); Serial.println(gooptionTagId);
+  Serial.print("NDEF JSON:"); Serial.println(buildGooptionPayloadJson());
+  Serial.println("---------------------------");
+}
+
 void printHelp() {
   Serial.println();
-  Serial.println("ProxiPay terminal commands:");
+  Serial.println("ProxiPay all-in-one commands:");
   Serial.println("  App Pay -> fingerprint -> tap phone: automatic (ESP32 picks up token)");
   Serial.println("  Tap a REGISTERED physical card directly: also works (no token needed)");
   Serial.println("  AMT <amount>         set sale amount for card-only taps, e.g. AMT 50");
   Serial.println("  REGISTER <tapToken>  optional one-time physical card link");
   Serial.println("  TOKEN <tapToken>     legacy manual token for one payment");
   Serial.println("  PAY                  bench test without a card tap (needs TOKEN)");
-  Serial.println("  CLEAR                clear token / registration / template");
-  Serial.println("  STATUS               show configuration");
+  Serial.println("  SET <merchant>|<amount>|<tagId>  set Gooption tag data");
+  Serial.println("  TAGSHOW              print current Gooption tag payload");
+  Serial.println("  TAGWRITE             one-shot: next NTAG213/215/216 tap is written");
+  Serial.println("  TAGWRITER            enter continuous Gooption tag-writer mode");
+  Serial.println("  TERMINAL             back to phone/card payment mode");
+  Serial.println("  CLEAR                clear token / registration / one-shot tag write");
+  Serial.println("  STATUS               show configuration, mode and Gooption data");
   Serial.println();
 }
 
 void printStatus() {
   Serial.println("---- STATUS ----");
   Serial.print("Wi-Fi:      "); Serial.println(WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : "not connected");
-  Serial.print("Backend:    "); Serial.println(backendBaseUrl());
+  Serial.print("Network:    "); Serial.println(WiFi.status() == WL_CONNECTED ? WiFi.SSID() : "-");
+  Serial.print("Backend:    "); Serial.print(backendBaseUrl());
+  Serial.println(resolvedBackendUrl.length() > 0 ? " (reachable)" : " (not confirmed)");
   Serial.print("Terminal:   "); Serial.println(TERMINAL_ID);
   Serial.print("Amount:     ");
   if (saleAmount >= 1.0) {
@@ -505,9 +739,22 @@ void printStatus() {
   } else {
     Serial.println("not set (use AMT <amount> or confirm in app)");
   }
-  Serial.print("Mode:       "); Serial.println(customerToken.length() > 0 ? "token armed (tap phone/card)" : "waiting for phone fingerprint");
+  if (tagMode == TAG_MODE_WRITER) {
+    Serial.println("Mode:       Gooption tag-writer (tap NTAG to write, TERMINAL to exit)");
+  } else if (tagWriteOnce) {
+    Serial.println("Mode:       one-shot Gooption tag write armed (tap NTAG)");
+  } else {
+    Serial.print("Mode:       ");
+    Serial.println(customerToken.length() > 0 ? "token armed (tap phone/card)" : "waiting for phone fingerprint");
+  }
   Serial.print("Register:   "); Serial.println(registrationToken.length() > 0 ? "waiting for card tap" : "-");
   Serial.print("Reference:  "); Serial.println(paymentReference.length() > 0 ? paymentReference : "-");
+  Serial.print("Tag data:   ");
+  Serial.print(gooptionMerchant);
+  Serial.print(" | Rs.");
+  Serial.print(gooptionAmount);
+  Serial.print(" | ");
+  Serial.println(gooptionTagId);
   Serial.print("Reader:     HW-147C @0x28");
   if (readerReady) {
     Serial.print(" ready (v0x");
@@ -532,13 +779,79 @@ void handleCommand(String line) {
     customerTokenExpiresAt = 0;
     registrationToken = "";
     paymentReference = "";
+    tagWriteOnce = false;
     tokenWaitShown = true;
-    Serial.println("Tokens cleared.");
+    if (amountFromToken) {
+      saleAmount = 0.0;
+      amountFromToken = false;
+    }
+    Serial.println("Tokens and one-shot tag write cleared.");
     showDisplayMessage("CLEARED\nOpen Pay on phone\nConfirm fingerprint");
+  } else if (line.startsWith("SET ") || line.startsWith("set ")) {
+    String body = line.substring(4);
+    int p1 = body.indexOf('|');
+    int p2 = (p1 >= 0) ? body.indexOf('|', p1 + 1) : -1;
+    if (p1 <= 0 || p2 <= p1 + 1 || p2 >= (int)body.length() - 1) {
+      Serial.println("Usage: SET <merchant>|<amount>|<tagId>  e.g. SET Gooption Cafe|125.50|TAG-001");
+      return;
+    }
+    String merchant = body.substring(0, p1);
+    String amount = body.substring(p1 + 1, p2);
+    String tag = body.substring(p2 + 1);
+    merchant.trim();
+    amount.trim();
+    tag.trim();
+    if (merchant.length() == 0 || merchant.length() > 70) {
+      Serial.println("Merchant must be 1-70 characters.");
+      return;
+    }
+    if (!validAmount(amount)) {
+      Serial.println("Amount must be a number between 1.00 and 10000.00.");
+      return;
+    }
+    if (tag.length() == 0 || tag.length() > 48) {
+      Serial.println("Tag id must be 1-48 characters.");
+      return;
+    }
+    gooptionMerchant = merchant;
+    gooptionAmount = amount;
+    gooptionTagId = tag;
+    Serial.println("Updated Gooption tag data:");
+    printTagShow();
+  } else if (line.equalsIgnoreCase("TAGSHOW")) {
+    printTagShow();
+  } else if (line.equalsIgnoreCase("TAGWRITE")) {
+    if (!readerReady) {
+      Serial.println("Reader not detected; cannot write tags.");
+      return;
+    }
+    tagMode = TAG_MODE_TERMINAL;
+    tagWriteOnce = true;
+    Serial.println("One-shot Gooption tag write armed. Tap an NTAG213/215/216 tag on the reader now.");
+    Serial.print("Payload: ");
+    Serial.println(buildGooptionPayloadJson());
+    showDisplayMessage("TAG WRITE READY\nTap NTAG tag now\nRs." + clip(gooptionAmount, 21));
+  } else if (line.equalsIgnoreCase("TAGWRITER") || line.equalsIgnoreCase("TAGMODE")) {
+    if (!readerReady) {
+      Serial.println("Reader not detected; cannot write tags.");
+      return;
+    }
+    tagMode = TAG_MODE_WRITER;
+    tagWriteOnce = false;
+    Serial.println("Gooption tag-writer mode ON. Tap NTAG213/215/216 tags to write. Send TERMINAL to return to payments.");
+    showDisplayMessage("TAG WRITER MODE\nTap NTAG to write\nSend TERMINAL");
+  } else if (line.equalsIgnoreCase("TERMINAL")) {
+    tagMode = TAG_MODE_TERMINAL;
+    tagWriteOnce = false;
+    tokenWaitShown = true;
+    suppressIdleDisplayUntil = 0;
+    Serial.println("Terminal payment mode ON.");
+    showDisplayMessage("READY\nOpen Pay on phone\nor AMT <amount>");
   } else if (line.startsWith("AMT ")) {
     double value = line.substring(4).toFloat();
     if (value >= 1.0 && value <= 10000.0) {
       saleAmount = value;
+      amountFromToken = false;
       Serial.print("Amount set to Rs.");
       Serial.println(saleAmount, 2);
       if (customerToken.length() == 0 && registrationToken.length() == 0) {
@@ -630,6 +943,10 @@ void handleSerial() {
 // ---- Card commands ----
 #define PICC_REQA     0x26
 #define PICC_HLTA     0x50
+
+// ---- NTAG / MIFARE Ultralight (Type 2) commands ----
+#define UL_READ       0x30  // READ page  -> 16 data bytes + 2 CRC
+#define UL_WRITE      0xA2  // WRITE page + 4 bytes -> ACK (0xA)
 
 // ---- Transceive results ----
 #define ST_OK         0
@@ -835,6 +1152,430 @@ bool initReader() {
 }
 
 // =====================================================================
+//  Gooption NFC tag read / write (NTAG213/215/216, Type 2 NDEF)
+//  Written payload is an NDEF Text record (UTF-8, JSON):
+//    {"merchant":"Gooption Cafe","amount":50.00,"tagId":"GOOPTION-001"}
+// =====================================================================
+
+// READ page -> 16 data bytes + 2 CRC (CRC verified when present).
+bool readPages(uint8_t startPage, uint8_t *out16) {
+  uint8_t cmd[4] = {UL_READ, startPage, 0, 0};
+  crcA(cmd, 2, &cmd[2]);
+  uint8_t rx[20];
+  uint8_t n = sizeof(rx);
+  uint8_t st = transceive(cmd, 4, rx, &n, 0);
+  if (st != ST_OK || n < 16) return false;
+  uint8_t crc[2];
+  crcA(rx, 16, crc);
+  if (n >= 18 && (crc[0] != rx[16] || crc[1] != rx[17])) return false;
+  memcpy(out16, rx, 16);
+  return true;
+}
+
+// WRITE page + 4 bytes -> 4-bit ACK (0xA).
+bool writePage(uint8_t page, const uint8_t *data4) {
+  uint8_t cmd[8];
+  cmd[0] = UL_WRITE;
+  cmd[1] = page;
+  memcpy(&cmd[2], data4, 4);
+  crcA(cmd, 6, &cmd[6]);
+  uint8_t rx[4];
+  uint8_t n = sizeof(rx);
+  uint8_t st = transceive(cmd, 8, rx, &n, 0);
+  bool ack = (st == ST_OK) && n >= 1
+             && ((rx[0] & 0x0F) == 0x0A || (rx[0] >> 4) == 0x0A);
+  delay(12);  // EEPROM programming time (tWR)
+  return ack;
+}
+
+// Builds NDEF TLV (0x03 len message 0xFE) padded to 4 bytes.
+// Returns total bytes written to out, or 0 when the payload does not fit.
+size_t buildNdefTlv(const String &json, uint8_t *out, size_t outCap, size_t tagCapacity) {
+  size_t payloadLen = 1 + json.length();  // status byte + UTF-8 text
+  bool shortRecord = payloadLen <= 255;
+
+  size_t recordLen = 4 + payloadLen;            // header + typeLen + payloadLen + 'T'
+  if (!shortRecord) recordLen = 7 + payloadLen; // 4-byte payload length
+
+  size_t tlvHeaderLen = (recordLen < 255) ? 2 : 4;
+  size_t total = tlvHeaderLen + recordLen + 1;  // + terminator 0xFE
+  size_t padded = (total + 3) & ~((size_t)3);
+  if (padded > outCap || padded > tagCapacity) return 0;
+
+  memset(out, 0, padded);
+  size_t pos = 0;
+
+  // NDEF TLV
+  out[pos++] = 0x03;
+  if (recordLen < 255) {
+    out[pos++] = (uint8_t)recordLen;
+  } else {
+    out[pos++] = 0xFF;
+    out[pos++] = (uint8_t)((recordLen >> 8) & 0xFF);
+    out[pos++] = (uint8_t)(recordLen & 0xFF);
+  }
+
+  // NDEF record header: MB=1, ME=1, TNF=0x01 (Well Known)
+  if (shortRecord) {
+    out[pos++] = 0xD1;  // MB | ME | SR | TNF_WELL_KNOWN
+    out[pos++] = 1;     // type length
+    out[pos++] = (uint8_t)payloadLen;
+  } else {
+    out[pos++] = 0xC1;  // MB | ME | TNF_WELL_KNOWN
+    out[pos++] = 1;
+    out[pos++] = (uint8_t)((payloadLen >> 24) & 0xFF);
+    out[pos++] = (uint8_t)((payloadLen >> 16) & 0xFF);
+    out[pos++] = (uint8_t)((payloadLen >> 8) & 0xFF);
+    out[pos++] = (uint8_t)(payloadLen & 0xFF);
+  }
+  out[pos++] = 'T';     // RTD_TEXT
+  out[pos++] = 0x00;    // UTF-8, language code length 0 (no language bytes follow)
+  for (size_t i = 0; i < json.length(); i++) {
+    out[pos++] = (uint8_t)json[i];
+  }
+  out[pos++] = 0xFE;    // NDEF TLV terminator
+  return padded;
+}
+
+// Shared tag scratch buffer (max NTAG216 user memory ~872 bytes).
+uint8_t tagBuf[900];
+
+bool writeGooptionTag(const String &uidHex) {
+  uint8_t ccPage[16];
+  if (!readPages(3, ccPage)) {
+    Serial.println("FAILED: cannot read tag CC (READ page 3). Is it NTAG21x / Ultralight?");
+    showDisplayMessage("TAG WRITE FAILED\nNot NTAG/Ultralight\nUse NTAG213/215/6");
+    return false;
+  }
+  Serial.print("Tag CC: ");
+  Serial.printf("%02X %02X %02X %02X\n", ccPage[0], ccPage[1], ccPage[2], ccPage[3]);
+  if (ccPage[0] != 0xE1) {
+    Serial.println("FAILED: tag is not NDEF Type 2 formatted (CC[0] != E1). Use a factory NDEF NTAG213/215/216 tag.");
+    showDisplayMessage("TAG WRITE FAILED\nNot NDEF formatted\nUse blank NTAG tag");
+    return false;
+  }
+  size_t capacity = (size_t)ccPage[2] * 8;
+  Serial.print("User memory: ");
+  Serial.print(capacity);
+  Serial.println(" bytes");
+
+  String json = buildGooptionPayloadJson();
+  Serial.print("Payload: ");
+  Serial.println(json);
+
+  size_t total = buildNdefTlv(json, tagBuf, sizeof(tagBuf), capacity);
+  if (total == 0) {
+    Serial.println("FAILED: payload does not fit this tag (too long). Use NTAG215/216 or shorten text.");
+    showDisplayMessage("TAG WRITE FAILED\nPayload too big\nUse NTAG215/216");
+    return false;
+  }
+  size_t pages = total / 4;
+  Serial.print("Writing ");
+  Serial.print(total);
+  Serial.print(" bytes (");
+  Serial.print(pages);
+  Serial.print(" pages) starting at page 4...\n");
+  showDisplayMessage("WRITING TAG...\n" + clip(gooptionMerchant, 21) + "\nRs." + gooptionAmount);
+
+  for (size_t i = 0; i < pages; i++) {
+    uint8_t page = (uint8_t)(4 + i);
+    if (!writePage(page, &tagBuf[i * 4])) {
+      Serial.print("FAILED: WRITE page ");
+      Serial.print(page);
+      Serial.println(" did not ACK. Tag may be locked/read-only or not NTAG/Ultralight.");
+      showDisplayMessage("TAG WRITE FAILED\nPage did not ACK\nTag locked/read-only?");
+      return false;
+    }
+  }
+
+  // Verify by reading back the written pages.
+  bool ok = true;
+  for (size_t i = 0; i < pages; i += 4) {
+    uint8_t block[16];
+    uint8_t startPage = (uint8_t)(4 + i);
+    if (!readPages(startPage, block)) {
+      Serial.println("VERIFY FAILED: read back failed");
+      showDisplayMessage("VERIFY FAILED\nRead back failed\nTap tag again");
+      return false;
+    }
+    size_t chunkPages = pages - i;
+    if (chunkPages > 4) chunkPages = 4;
+    if (memcmp(block, &tagBuf[i * 4], chunkPages * 4) != 0) ok = false;
+  }
+  if (!ok) {
+    Serial.println("VERIFY FAILED: read-back data does not match. Tag may be write-protected.");
+    showDisplayMessage("VERIFY FAILED\nData mismatch\nTag write-protected?");
+    return false;
+  }
+
+  Serial.println("SUCCESS: Gooption tag written and verified.");
+  Serial.print("UID: ");
+  Serial.println(uidHex);
+  Serial.print("Merchant: ");
+  Serial.println(gooptionMerchant);
+  Serial.print("Amount:   Rs.");
+  Serial.println(gooptionAmount);
+  Serial.print("Tag ID:   ");
+  Serial.println(gooptionTagId);
+  Serial.println("Now tap this tag behind the phone on Home > Gooption Card & Tag.");
+  showDisplayMessage("TAG WRITTEN OK\n" + clip(gooptionMerchant, 21) + "\nRs." + gooptionAmount);
+  return true;
+}
+
+const char *uriPrefix(uint8_t code) {
+  static const char *PREFIXES[] = {
+    "", "http://www.", "https://www.", "http://", "https://", "tel:", "mailto:",
+    "ftp://anonymous:anonymous@", "ftp://ftp.", "ftps://", "sftp://", "smb://",
+    "nfs://", "ftp://", "dav://", "news:", "telnet://", "imap:", "rtsp://",
+    "urn:", "pop:", "sip:", "sips:", "tftp:", "btspp://", "btl2cap://",
+    "btgoep://", "tcpobex://", "irdaobex://", "file://", "urn:epc:id:",
+    "urn:epc:tag:", "urn:epc:pat:", "urn:epc:raw:", "urn:epc:", "urn:nfc:"
+  };
+  if (code < (sizeof(PREFIXES) / sizeof(PREFIXES[0]))) return PREFIXES[code];
+  return "";
+}
+
+// Decodes the NDEF records in msg and returns the first text/URI/MIME payload.
+bool decodeNdefMessage(const uint8_t *msg, size_t len, String &outText) {
+  bool found = false;
+  size_t p = 0;
+  while (p + 3 <= len) {
+    uint8_t hdr = msg[p++];
+    bool me = (hdr & 0x40) != 0;
+    bool cf = (hdr & 0x20) != 0;
+    bool sr = (hdr & 0x10) != 0;
+    bool il = (hdr & 0x08) != 0;
+    uint8_t tnf = hdr & 0x07;
+    if (cf) break;  // chunked records not supported
+    if (p >= len) break;
+    uint8_t typeLen = msg[p++];
+    size_t payloadLen = 0;
+    if (sr) {
+      if (p >= len) break;
+      payloadLen = msg[p++];
+    } else {
+      if (p + 4 > len) break;
+      payloadLen = ((size_t)msg[p] << 24) | ((size_t)msg[p + 1] << 16)
+                   | ((size_t)msg[p + 2] << 8) | (size_t)msg[p + 3];
+      p += 4;
+    }
+    uint8_t idLen = 0;
+    if (il) {
+      if (p >= len) break;
+      idLen = msg[p++];
+    }
+    if (p + typeLen + idLen > len) break;
+    const uint8_t *type = msg + p;
+    p += typeLen + idLen;
+    if (p + payloadLen > len) break;
+    const uint8_t *payload = msg + p;
+    p += payloadLen;
+
+    String recordText = "";
+    if (tnf == 0x01 && typeLen == 1 && type[0] == 'T' && payloadLen >= 1) {
+      uint8_t status = payload[0];
+      size_t langLen = status & 0x3F;
+      if ((status & 0x80) == 0 && 1 + langLen <= payloadLen) {
+        recordText = String((const char *)(payload + 1 + langLen),
+                            (unsigned int)(payloadLen - 1 - langLen));
+      }
+    } else if (tnf == 0x01 && typeLen == 1 && type[0] == 'U' && payloadLen >= 1) {
+      recordText = String(uriPrefix(payload[0]))
+                   + String((const char *)(payload + 1), (unsigned int)(payloadLen - 1));
+    } else if (tnf == 0x02) {  // MIME media (e.g. application/json)
+      recordText = String((const char *)payload, (unsigned int)payloadLen);
+    } else if (tnf == 0x03 && typeLen == 0) {  // Absolute URI
+      recordText = String((const char *)payload, (unsigned int)payloadLen);
+    }
+    recordText.trim();
+    if (recordText.length() > 0) {
+      if (found) outText += "\n";
+      outText += recordText;
+      found = true;
+      if (outText.length() > 400) break;
+    }
+    if (me) break;
+  }
+  return found;
+}
+
+String queryValueFor(const String &text, const char *const *keys, size_t keyCount) {
+  String lower = text;
+  lower.toLowerCase();
+  for (size_t k = 0; k < keyCount; k++) {
+    String needle = String(keys[k]) + "=";
+    int from = 0;
+    while (from < (int)lower.length()) {
+      int idx = lower.indexOf(needle, from);
+      if (idx < 0) break;
+      char prev = (idx == 0) ? ' ' : text.charAt(idx - 1);
+      bool boundary = (idx == 0 || prev == '?' || prev == '&' || prev == ';' || prev == '\n'
+                       || prev == '\r' || prev == ' ' || prev == ',' || prev == '"' || prev == '\'');
+      if (!boundary) {
+        from = idx + 1;
+        continue;
+      }
+      int start = idx + needle.length();
+      int end = text.length();
+      for (int i = start; i < (int)text.length(); i++) {
+        char c = text.charAt(i);
+        if (c == '&' || c == ';' || c == '\n' || c == '\r' || c == '#' || c == '"' || c == '}') {
+          end = i;
+          break;
+        }
+      }
+      String value = text.substring(start, end);
+      value.trim();
+      if (value.length() > 0) return value;
+      from = idx + 1;
+    }
+  }
+  return "";
+}
+
+void parseGooptionText(const String &text, String &merchant, String &amount) {
+  String raw = text;
+  raw.trim();
+  merchant = "";
+  amount = "";
+  // Tolerate tags written by older firmware where the leading '{"' was eaten.
+  if (raw.startsWith("merchant\"") || raw.startsWith("amount\"") || raw.startsWith("tagId\"")) {
+    raw = "{\"" + raw;
+  } else if (raw.startsWith("\"merchant") || raw.startsWith("\"amount") || raw.startsWith("\"tagId")) {
+    raw = "{" + raw;
+  }
+
+  if (raw.startsWith("{")) {
+    JsonDocument doc;
+    if (!deserializeJson(doc, raw)) {
+      const char *mkeys[] = {"merchant", "merchantName", "merchant_name", "payee", "name", "pn", "to", "store"};
+      for (size_t i = 0; i < sizeof(mkeys) / sizeof(mkeys[0]); i++) {
+        if (!doc[mkeys[i]].isNull() && doc[mkeys[i]].is<const char *>()) {
+          String v = doc[mkeys[i]].as<String>();
+          v.trim();
+          if (v.length() > 0) { merchant = v; break; }
+        }
+      }
+      const char *akeys[] = {"amount", "amt", "am", "price", "total"};
+      for (size_t i = 0; i < sizeof(akeys) / sizeof(akeys[0]); i++) {
+        if (!doc[akeys[i]].isNull()) {
+          double value = 0;
+          if (doc[akeys[i]].is<const char *>()) {
+            value = doc[akeys[i]].as<String>().toFloat();
+          } else {
+            value = doc[akeys[i]].as<double>();
+          }
+          if (value >= 1.0 && value <= 10000.0) {
+            amount = String(value, 2);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (merchant.length() == 0) {
+    const char *mkeys[] = {"merchant", "merchantname", "merchant_name", "payee", "name", "pn", "to", "store"};
+    merchant = queryValueFor(raw, mkeys, sizeof(mkeys) / sizeof(mkeys[0]));
+  }
+  if (amount.length() == 0) {
+    const char *akeys[] = {"amount", "amt", "am", "price", "total"};
+    String a = queryValueFor(raw, akeys, sizeof(akeys) / sizeof(akeys[0]));
+    if (a.length() > 0) {
+      float v = a.toFloat();
+      if (v >= 1.0 && v <= 10000.0) amount = String(v, 2);
+    }
+  }
+}
+
+void readGooptionTag(const String &uidHex) {
+  uint8_t ccPage[16];
+  if (!readPages(3, ccPage) || ccPage[0] != 0xE1) {
+    Serial.println("Tag is not NDEF Type 2 formatted (or not readable).");
+    showDisplayMessage("TAG NOT NDEF\nUse NTAG213/215/6\nor TAGWRITE to write");
+    suppressIdleDisplayUntil = millis() + 4000UL;
+    return;
+  }
+  size_t capacity = (size_t)ccPage[2] * 8;
+  if (capacity > sizeof(tagBuf)) capacity = sizeof(tagBuf);
+
+  // Read the user memory in 16-byte blocks (4 pages) from page 4.
+  size_t bytesRead = 0;
+  while (bytesRead < capacity) {
+    uint8_t block[16];
+    if (!readPages((uint8_t)(4 + bytesRead / 4), block)) break;
+    size_t chunk = capacity - bytesRead;
+    if (chunk > 16) chunk = 16;
+    memcpy(&tagBuf[bytesRead], block, chunk);
+    bytesRead += chunk;
+  }
+  if (bytesRead < 4) {
+    Serial.println("Read failed: no data from tag.");
+    showDisplayMessage("TAG READ FAILED\nTap tag again");
+    suppressIdleDisplayUntil = millis() + 4000UL;
+    return;
+  }
+
+  // Find the NDEF TLV (0x03) and decode the first NDEF message.
+  String payloadText = "";
+  bool gotNdef = false;
+  size_t pos = 0;
+  while (pos < bytesRead) {
+    uint8_t t = tagBuf[pos];
+    if (t == 0x00) { pos++; continue; }
+    if (t == 0xFE) break;  // terminator
+    if (pos + 1 >= bytesRead) break;
+    size_t len = tagBuf[pos + 1];
+    size_t hdr = 2;
+    if (len == 0xFF) {
+      if (pos + 4 > bytesRead) break;
+      len = ((size_t)tagBuf[pos + 2] << 8) | tagBuf[pos + 3];
+      hdr = 4;
+    }
+    if (pos + hdr + len > bytesRead) {
+      if (t == 0x03) Serial.println("NDEF TLV is longer than tag data read.");
+      break;
+    }
+    if (t == 0x03) {
+      gotNdef = decodeNdefMessage(&tagBuf[pos + hdr], len, payloadText);
+      break;
+    }
+    pos += hdr + len;  // skip lock/memory control/proprietary TLVs
+  }
+
+  String merchant = "";
+  String amount = "";
+  if (gotNdef) parseGooptionText(payloadText, merchant, amount);
+
+  Serial.println();
+  Serial.println("---- GOOPTION TAG READ ----");
+  Serial.print("UID: ");
+  Serial.println(uidHex);
+  if (gotNdef) { 
+    Serial.print("Payload: ");
+    Serial.println(payloadText);
+    if (merchant.length() > 0) { Serial.print("Merchant: "); Serial.println(merchant); }
+    if (amount.length() > 0) { Serial.print("Amount:   Rs."); Serial.println(amount); }
+  } else {
+    Serial.println("No readable NDEF text/URI record found (tag may be empty).");
+  }
+  Serial.println("---------------------------");
+
+  String cleanMerchant = merchant;
+  cleanMerchant.replace('\n', ' ');
+  cleanMerchant.replace('\r', ' ');
+  if (cleanMerchant.length() > 0 && amount.length() > 0) {
+    showDisplayMessage("GOOPTION TAG OK\n" + clip(cleanMerchant, 21) + "\nRs." + amount);
+  } else if (gotNdef && payloadText.length() > 0) {
+    showDisplayMessage("TAG DATA\n" + clip(payloadText, 21) + "\nOpen Gooption app");
+  } else {
+    showDisplayMessage("TAG EMPTY\nSend TAGWRITE\nto write Gooption");
+  }
+  suppressIdleDisplayUntil = millis() + 6000UL;
+  tokenWaitShown = true;
+}
+
+// =====================================================================
 //  Arduino setup / loop
 // =====================================================================
 void setup() {
@@ -847,7 +1588,8 @@ void setup() {
   showDisplayMessage("PROXIPAY\nStarting terminal...");
 
   Serial.println();
-  Serial.println("ProxiPay ESP32 terminal booting...");
+  Serial.println("ProxiPay ESP32 all-in-one firmware booting...");
+  Serial.println("Phone/card NFC payments + Gooption tag writer/reader");
   Serial.println("Reader: HW-147C / Si512 on I2C 0x28");
   printHelp();
 
@@ -941,8 +1683,30 @@ void loop() {
   Serial.print("SAK: 0x");
   Serial.println(sak, HEX);
 
-  if (registrationToken.length() > 0) {
+  // Type 2 tags (NTAG213/215/216, MIFARE Ultralight) report SAK 0x00.
+  bool isType2Tag = (sak == 0x00);
+
+  if (tagMode == TAG_MODE_WRITER || tagWriteOnce) {
+    if (isType2Tag) {
+      bool written = writeGooptionTag(uidHex);
+      if (written) tagWriteOnce = false;
+    } else {
+      Serial.println("Tag-writer mode expects an NTAG213/215/216 (Type 2) tag. Tap a tag or send TERMINAL.");
+      showDisplayMessage("WRITE MODE\nTap NTAG tag only\nSend TERMINAL");
+    }
+  } else if (registrationToken.length() > 0) {
     registerCard(uidHex);
+  } else if (customerToken.length() > 0) {
+    // Phone confirmed with fingerprint: pay with the token, whichever card or
+    // phone is tapped. The backend also looks up nfcUid to show the card label.
+    processPayment(uidHex);
+  } else if (isType2Tag && saleAmount >= 1.0) {
+    // Card-only NTAG/NFC card tap with an explicit AMT: attempt registered-card
+    // payment so the phone-set card name is detected by the terminal.
+    processPayment(uidHex);
+  } else if (isType2Tag) {
+    // Idle NTAG tap with no payment armed: read and show Gooption details.
+    readGooptionTag(uidHex);
   } else {
     processPayment(uidHex);
   }

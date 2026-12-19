@@ -276,4 +276,9 @@ public class Store {
     public static String rupeesWithPaise(double v) {
         return "\u20B9" + String.format(Locale.US, "%,.2f", v);
     }
+
+    /** Whole-rupee cached wallet balance formatted with paise, e.g. \u20B9500.00. */
+    public static String rupeesWithStoredPaise(Context c) {
+        return rupeesWithPaise(getBalance(c));
+    }
 }

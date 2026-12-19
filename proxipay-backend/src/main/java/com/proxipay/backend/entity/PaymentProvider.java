@@ -15,7 +15,8 @@ public enum PaymentProvider {
     GOOGLE_PAY("Google Pay"),
     BHIM_UPI("BHIM UPI"),
     PAYTM("Paytm"),
-    TERMINAL_NFC("NFC Terminal");
+    TERMINAL_NFC("NFC Terminal"),
+    GOOPTION_TAG("Gooption Card");
 
     private final String displayName;
 
@@ -28,7 +29,7 @@ public enum PaymentProvider {
     }
 
     public boolean isTopUpProvider() {
-        return this != TERMINAL_NFC;
+        return this != TERMINAL_NFC && this != GOOPTION_TAG;
     }
 
     @com.fasterxml.jackson.annotation.JsonCreator
@@ -52,6 +53,7 @@ public enum PaymentProvider {
             case "BHIM_UPI", "BHIM", "BHIMUPI" -> BHIM_UPI;
             case "PAYTM", "PAY_TM" -> PAYTM;
             case "TERMINAL_NFC", "TERMINAL", "NFC" -> TERMINAL_NFC;
+            case "GOOPTION_TAG", "GOOPTION", "GOOPTION_CARD" -> GOOPTION_TAG;
             default -> throw new IllegalArgumentException(
                     "Unsupported payment provider '" + value
                             + "'. Use UPI, PHONEPE, GOOGLE_PAY, BHIM_UPI or PAYTM.");

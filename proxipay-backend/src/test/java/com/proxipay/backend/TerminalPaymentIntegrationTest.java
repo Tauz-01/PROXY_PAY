@@ -242,6 +242,9 @@ class TerminalPaymentIntegrationTest {
         assertThat(payment.path("status").asText()).isEqualTo("SUCCESS");
         assertThat(payment.path("balance").decimalValue())
                 .isEqualByComparingTo(new BigDecimal("300.00"));
+        // The terminal uses the card label set in the phone app as the payee name.
+        assertThat(payment.path("terminalName").asText()).isEqualTo("Blue MIFARE card");
+        assertThat(payment.path("displayMessage").asText()).contains("Blue MIFARE card");
         assertThat(walletBalance(userToken)).isEqualByComparingTo(new BigDecimal("300.00"));
 
         // Same payment reference is still rejected without a second debit.
@@ -268,6 +271,7 @@ class TerminalPaymentIntegrationTest {
                 "nfcUid", "6CAEB4E3"
         ), 200);
         assertThat(tokenPayment.path("status").asText()).isEqualTo("SUCCESS");
+        assertThat(tokenPayment.path("terminalName").asText()).isEqualTo("Blue MIFARE card");
         assertThat(walletBalance(userToken)).isEqualByComparingTo(new BigDecimal("250.00"));
 
         JsonNode cards = getJson("/api/cards", userToken, 200);
@@ -818,9 +822,30 @@ class TerminalPaymentIntegrationTest {
         assertThat(payment.path("status").asText()).isEqualTo("SUCCESS");
         assertThat(payment.path("balance").decimalValue())
                 .isEqualByComparingTo(new BigDecimal("425.00"));
+        // The hardware detects the same card name the customer set in the app.
+        assertThat(payment.path("terminalName").asText()).isEqualTo("Blue Tag");
+        assertThat(payment.path("displayMessage").asText()).contains("Blue Tag");
+        JsonNode history = getJson("/api/wallet/transactions", ownerToken, 200);
+        assertThat(findItem(history.path("items"), "PAY").path("sub").asText())
+                .isEqualTo("Blue Tag");
         assertThat(walletBalance(ownerToken)).isEqualByComparingTo(new BigDecimal("425.00"));
         assertThat(getJson("/api/cards", ownerToken, 200).get(0).path("lastUsedAt").isNull())
                 .isFalse();
+
+        // Renaming the card in the phone app changes the name detected by the
+        // terminal on the next tap.
+        patchJson("/api/cards/" + cardId, Map.of("label", "Ravi Wallet Card"), ownerToken, 200);
+        JsonNode renamedPayment = terminalPay(terminalId, apiKey, Map.of(
+                "terminalId", terminalId,
+                "paymentReference", "PHONE-LINK-PAY-RENAME",
+                "amount", new BigDecimal("10.00"),
+                "nfcUid", "6caeb4e3"
+        ), 200);
+        assertThat(renamedPayment.path("status").asText()).isEqualTo("SUCCESS");
+        assertThat(renamedPayment.path("terminalName").asText()).isEqualTo("Ravi Wallet Card");
+        assertThat(findItem(getJson("/api/wallet/transactions", ownerToken, 200)
+                .path("items"), "PAY").path("sub").asText()).isEqualTo("Ravi Wallet Card");
+        assertThat(walletBalance(ownerToken)).isEqualByComparingTo(new BigDecimal("415.00"));
 
         // A phone-linked card can still be disabled by its owner; the terminal
         // then declines it without debiting the wallet.
@@ -833,7 +858,7 @@ class TerminalPaymentIntegrationTest {
         ), 200);
         assertThat(declined.path("status").asText()).isEqualTo("UNAUTHORIZED");
         assertThat(declined.path("reason").asText()).isEqualTo("CARD_DISABLED");
-        assertThat(walletBalance(ownerToken)).isEqualByComparingTo(new BigDecimal("425.00"));
+        assertThat(walletBalance(ownerToken)).isEqualByComparingTo(new BigDecimal("415.00"));
     }
 
     private JsonNode register(String name, String phone) throws Exception {

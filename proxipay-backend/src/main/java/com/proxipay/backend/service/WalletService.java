@@ -81,7 +81,8 @@ public class WalletService {
     public TopUpResponse addMoney(UUID userId, AddMoneyRequest request) {
         if (!request.provider().isTopUpProvider()) {
             throw new BadRequestException(
-                    "TERMINAL_NFC is not a top-up provider. Use UPI, PHONEPE, GOOGLE_PAY, BHIM_UPI or PAYTM."
+                    request.provider().name()
+                            + " is not a top-up provider. Use UPI, PHONEPE, GOOGLE_PAY, BHIM_UPI or PAYTM."
             );
         }
         BigDecimal amount = validateAmount(request.amount());

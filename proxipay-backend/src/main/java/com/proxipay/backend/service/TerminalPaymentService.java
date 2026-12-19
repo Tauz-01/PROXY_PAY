@@ -167,7 +167,9 @@ public class TerminalPaymentService {
 
         if (!customerToken.isEmpty()) {
             // Existing, higher-assurance flow: a single-use customer tap token
-            // authorizes this payment. nfcUid remains an optional audit hint.
+            // authorizes this payment. nfcUid remains an optional audit hint,
+            // but when it matches one of the customer's registered cards we use
+            // that card's phone-set label as the payee name.
             try {
                 authorization = tapTokenService.validateAndLock(customerToken);
             } catch (PaymentAuthorizationException ex) {
@@ -204,6 +206,20 @@ public class TerminalPaymentService {
             }
 
             userId = authorization.getUser().getId();
+
+            String tappedUid = request.nfcUid() == null ? "" : request.nfcUid().trim();
+            if (!tappedUid.isEmpty()) {
+                try {
+                    NfcCard tappedCard = nfcCardService.findForPayment(tappedUid).orElse(null);
+                    if (tappedCard != null && tappedCard.getOwner().getId().equals(userId)) {
+                        registeredCard = tappedCard;
+                        log.info("Phone-token payment resolved registered card label='{}' uid={}",
+                                registeredCard.getLabel(), tappedUid);
+                    }
+                } catch (IllegalArgumentException ignored) {
+                    // Phone HCE / non-hex UID hints are optional audit data.
+                }
+            }
         } else {
             // Registered-card flow: the server resolves the customer from the
             // opaque UID. The terminal never supplies a customer identity.
@@ -260,10 +276,12 @@ public class TerminalPaymentService {
 
             userId = registeredCard.getOwner().getId();
         }
+        String payeeName = payeeTerminalName(terminal, registeredCard);
         Wallet wallet = walletRepository.findByUserIdForUpdate(userId).orElse(null);
         if (wallet == null) {
             return failed(
                     terminal,
+                    payeeName,
                     "WALLET_NOT_FOUND",
                     "Customer wallet not found",
                     amount,
@@ -275,7 +293,7 @@ public class TerminalPaymentService {
         if (wallet.isBlocked()) {
             return unauthorized(
                     terminal.getTerminalId(),
-                    terminal.getName(),
+                    payeeName,
                     "CARD_BLOCKED",
                     "Customer card is blocked",
                     amount,
@@ -290,6 +308,7 @@ public class TerminalPaymentService {
         if (spentToday.add(amount).compareTo(wallet.getDailyLimit()) > 0) {
             return failed(
                     terminal,
+                    payeeName,
                     "DAILY_LIMIT_EXCEEDED",
                     "Daily spending limit reached",
                     amount,
@@ -301,7 +320,8 @@ public class TerminalPaymentService {
         }
 
         if (wallet.getBalance().compareTo(amount) < 0) {
-            return insufficientBalance(terminal, amount, wallet.getBalance(), paymentReference);
+            return insufficientBalance(
+                    terminal, payeeName, amount, wallet.getBalance(), paymentReference);
         }
 
         wallet.debit(amount);
@@ -325,7 +345,7 @@ public class TerminalPaymentService {
                 newReferenceId(),
                 idempotencyKey,
                 terminal.getTerminalId(),
-                terminal.getName(),
+                payeeName,
                 paymentReference
         );
         transaction = transactionRepository.save(transaction);
@@ -339,15 +359,27 @@ public class TerminalPaymentService {
                 transaction.getReferenceId(),
                 paymentReference,
                 terminal.getTerminalId(),
-                terminal.getName(),
+                payeeName,
                 amount,
                 wallet.getBalance(),
                 transaction.getCreatedAt(),
                 transaction.getCreatedAt().toEpochMilli(),
                 false,
-                TerminalMessages.successDisplay(terminal.getName(), amount),
-                TerminalMessages.successAnnounce(terminal.getName(), amount)
+                TerminalMessages.successDisplay(payeeName, amount),
+                TerminalMessages.successAnnounce(payeeName, amount)
         );
+    }
+
+    /**
+     * The terminal shows the card label the customer set in the phone app so a
+     * hardware tap detects the same name. Falls back to the terminal's own name
+     * for phone-HCE taps or cards without a label.
+     */
+    private String payeeTerminalName(Terminal terminal, NfcCard card) {
+        if (card != null && card.getLabel() != null && !card.getLabel().isBlank()) {
+            return card.getLabel().trim();
+        }
+        return terminal.getName();
     }
 
     private TerminalPaymentResponse duplicateResponse(
@@ -361,6 +393,10 @@ public class TerminalPaymentService {
                 ? "Payment reference was already processed; no money was deducted"
                 : "Payment reference was already used with a different amount; no money was deducted";
         BigDecimal currentBalance = existing.getWallet().getBalance();
+        String existingName = existing.getTerminalName() != null
+                && !existing.getTerminalName().isBlank()
+                ? existing.getTerminalName()
+                : terminal.getName();
 
         return new TerminalPaymentResponse(
                 PaymentStatus.DUPLICATE,
@@ -370,7 +406,7 @@ public class TerminalPaymentService {
                 existing.getReferenceId(),
                 paymentReference,
                 terminal.getTerminalId(),
-                terminal.getName(),
+                existingName,
                 existing.getAmount(),
                 currentBalance,
                 existing.getCreatedAt(),
@@ -383,6 +419,7 @@ public class TerminalPaymentService {
 
     private TerminalPaymentResponse insufficientBalance(
             Terminal terminal,
+            String payeeName,
             BigDecimal amount,
             BigDecimal balance,
             String paymentReference
@@ -396,7 +433,7 @@ public class TerminalPaymentService {
                 null,
                 paymentReference,
                 terminal.getTerminalId(),
-                terminal.getName(),
+                payeeName,
                 amount,
                 balance,
                 now,
@@ -460,6 +497,7 @@ public class TerminalPaymentService {
     ) {
         return failed(
                 terminal,
+                terminal.getName(),
                 reason,
                 message,
                 amount,
@@ -472,6 +510,29 @@ public class TerminalPaymentService {
 
     private TerminalPaymentResponse failed(
             Terminal terminal,
+            String payeeName,
+            String reason,
+            String message,
+            BigDecimal amount,
+            BigDecimal balance,
+            String paymentReference
+    ) {
+        return failed(
+                terminal,
+                payeeName,
+                reason,
+                message,
+                amount,
+                balance,
+                paymentReference,
+                TerminalMessages.failedDisplay(reason),
+                TerminalMessages.failedAnnounce()
+        );
+    }
+
+    private TerminalPaymentResponse failed(
+            Terminal terminal,
+            String payeeName,
             String reason,
             String message,
             BigDecimal amount,
@@ -489,7 +550,7 @@ public class TerminalPaymentService {
                 null,
                 paymentReference,
                 terminal.getTerminalId(),
-                terminal.getName(),
+                payeeName,
                 amount,
                 balance,
                 now,

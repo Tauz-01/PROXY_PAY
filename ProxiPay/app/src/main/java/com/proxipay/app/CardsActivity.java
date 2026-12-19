@@ -43,10 +43,11 @@ public class CardsActivity extends AppCompatActivity implements CardsAdapter.Lis
     private CardsAdapter adapter;
     private View stateBox;
     private ProgressBar progress;
-    private TextView tvState, tvBanner;
+    private TextView tvState, tvBanner, tvBalance;
     private MaterialButton btnRetry, btnRefresh;
 
     private List<ApiModels.RegisteredCard> cards = new ArrayList<>();
+    private double walletBalance = 0.0;
     private int loadGeneration = 0;
     private boolean loading = false;
     private boolean actionInFlight = false;
@@ -61,12 +62,17 @@ public class CardsActivity extends AppCompatActivity implements CardsAdapter.Lis
         progress = findViewById(R.id.progress);
         tvState = findViewById(R.id.tvState);
         tvBanner = findViewById(R.id.tvBanner);
+        tvBalance = findViewById(R.id.tvBalance);
         btnRetry = findViewById(R.id.btnRetry);
         btnRefresh = findViewById(R.id.btnRefresh);
         rvCards = findViewById(R.id.rvCards);
 
+        walletBalance = Store.getBalance(this);
+        renderBalance();
+
         rvCards.setLayoutManager(new LinearLayoutManager(this));
         adapter = new CardsAdapter(this);
+        adapter.setBalance(walletBalance);
         rvCards.setAdapter(adapter);
 
         btnRetry.setOnClickListener(v -> loadCards());
@@ -112,6 +118,21 @@ public class CardsActivity extends AppCompatActivity implements CardsAdapter.Lis
 
         final Context app = getApplicationContext();
         Sync.io(() -> {
+            // Fetch the shared wallet amount shown on this screen and each card.
+            Double fetchedBalance = null;
+            try {
+                Response<ApiModels.Wallet> walletResponse =
+                        Api.service(app).wallet().execute();
+                if (walletResponse.isSuccessful() && walletResponse.body() != null) {
+                    ApiModels.Wallet wallet = walletResponse.body();
+                    fetchedBalance = wallet.balance;
+                    Store.setWallet(app, Math.round(wallet.balance),
+                            wallet.blocked, Math.round(wallet.dailyLimit));
+                }
+            } catch (Exception ignored) {
+                // Keep the cached balance if the wallet request fails.
+            }
+            final Double freshBalance = fetchedBalance;
             try {
                 Response<List<ApiModels.RegisteredCard>> response =
                         Api.service(app).cards().execute();
@@ -121,6 +142,7 @@ public class CardsActivity extends AppCompatActivity implements CardsAdapter.Lis
                     Api.onMain(() -> {
                         if (generation != loadGeneration || isFinishing() || isDestroyed()) return;
                         loading = false;
+                        applyFetchedBalance(freshBalance);
                         cards = new ArrayList<>(fresh);
                         tvBanner.setVisibility(View.GONE);
                         renderCards();
@@ -130,6 +152,7 @@ public class CardsActivity extends AppCompatActivity implements CardsAdapter.Lis
                     Api.onMain(() -> {
                         if (generation != loadGeneration || isFinishing() || isDestroyed()) return;
                         loading = false;
+                        applyFetchedBalance(freshBalance);
                         onLoadFailed(message);
                     });
                 }
@@ -138,10 +161,24 @@ public class CardsActivity extends AppCompatActivity implements CardsAdapter.Lis
                 Api.onMain(() -> {
                     if (generation != loadGeneration || isFinishing() || isDestroyed()) return;
                     loading = false;
+                    applyFetchedBalance(freshBalance);
                     onLoadFailed(message);
                 });
             }
         });
+    }
+
+    private void applyFetchedBalance(Double freshBalance) {
+        if (freshBalance == null) return;
+        walletBalance = freshBalance;
+        if (adapter != null) adapter.setBalance(walletBalance);
+        renderBalance();
+    }
+
+    private void renderBalance() {
+        if (tvBalance != null) {
+            tvBalance.setText(Store.rupeesWithPaise(walletBalance));
+        }
     }
 
     private void onLoadFailed(String message) {

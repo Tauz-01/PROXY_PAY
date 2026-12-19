@@ -1,7 +1,9 @@
-# ProxiPay ESP32 + HW-147C (Si512) terminal
+# ProxiPay ESP32 + HW-147C (Si512) all-in-one firmware
 
-Firmware for the NFC terminal that authenticates to the Spring Boot backend and
-performs customer tap payments.
+Single sketch (`ProxiPayTerminal/ProxiPayTerminal.ino`) for the NFC terminal
+that authenticates to the Spring Boot backend, performs customer tap payments,
+and writes/reads **Gooption** NDEF tags (NTAG213/215/216) without any extra
+sketch.
 
 The NFC frontend is an **HW-147C V0.0.1** board (Si512 / PN512-RC522-compatible
 register set, I2C address **0x28**). It is **not** a PN532 and does not use the
@@ -57,9 +59,15 @@ Board: **ESP32 Dev Module** (Arduino ESP32 core 2.x or 3.x).
 Edit the 5 values at the top of `ProxiPayTerminal/ProxiPayTerminal.ino`
 (also mirrored in `ProxiPayTerminal/secrets.example.h`):
 
-- Wi-Fi name/password (2.4 GHz only)
+- Wi-Fi name/password (2.4 GHz only). Primary is the phone hotspot
+  (`Taus`), with `ZTE-2.4G` as automatic fallback. **The hotspot must be
+  2.4 GHz** (5 GHz-only hotspot cannot be joined by ESP32; set hotspot band to
+  2.4 GHz or connect PC + phone + ESP32 to `ZTE-2.4G`).
 - `BACKEND_URL`: PC LAN IP + port. The `h2` backend profile uses **8081**
-  (Apache/XAMPP already occupies 8080). Example: `http://192.168.1.7:8081`
+  (Apache/XAMPP already occupies 8080). Primary example:
+  `http://10.102.67.187:8081`; fallback for `ZTE-2.4G`:
+  `http://192.168.1.7:8081`. The PC IP can change with Wi-Fi; update it and
+  re-upload the sketch if it does.
 - `TERMINAL_ID` + `TERMINAL_KEY`: register a terminal first, e.g. from Postman
   (`Terminals -> Register terminal`) or curl with a user JWT:
 
@@ -154,9 +162,48 @@ Only needed if you want to tap a physical card without the phone:
 | `REGISTER <tapToken>` | One-time physical card link for the next tapped UID |
 | `TOKEN <tapToken>` | Legacy manual token for one payment by tap or `PAY` |
 | `PAY` | Bench payment without a tap (`nfcUid=MANUAL`, needs `TOKEN`) |
-| `STATUS` | Show Wi-Fi, backend URL, terminal, mode, amount, reader version |
-| `CLEAR` | Clear current token / registration token |
+| `SET <merchant>\|<amount>\|<tagId>` | Set Gooption details to write/read (`amount` 1-10000; `tagId` optional) |
+| `TAGSHOW` | Print the current Gooption details (also shown on OLED) |
+| `TAGWRITE` | One-shot: next NTAG Type 2 tap writes the Gooption NDEF JSON record |
+| `TAGWRITER` / `TAGMODE` | Continuous tag-writer mode (every NTAG tap writes/updates the record) |
+| `TERMINAL` | Back to payment mode (phone-token + registered-card taps) |
+| `STATUS` | Show Wi-Fi, backend URL, terminal, mode, Gooption details, reader version |
+| `CLEAR` | Clear current token / registration token / pending one-shot tag write |
 | `HELP` | Print command list |
+
+## Gooption card/tag mode (all-in-one sketch)
+
+The default mode is `TAG_MODE_TERMINAL`: phone tap payments and registered
+cards work exactly as before. While no payment is armed, tapping an NTAG210/213/215/216
+card shows its Gooption details on serial/OLED without charging (it never
+auto-debits in terminal mode).
+
+Gooption tag payload written by the ESP32 (NTAG Type 2, SAK `0x00`, NDEF Text
+record with JSON):
+
+```json
+{"merchant":"Gooption Cafe","amount":120.50,"tagId":"TAG-001"}
+```
+
+Write a tag from Serial Monitor:
+
+```
+SET Gooption Cafe|120.50|TAG-001
+TAGWRITE
+```
+
+Tap an NTAG213/215/216 on the HW-147C antenna -> serial/OLED confirms
+`GOOPTION TAG WRITTEN`. To program many tags with the same details use
+`TAGWRITER` (continuous mode) and send `TERMINAL` when done. `TAGSHOW` prints
+the stored details. The Android **Gooption Card & Tag** screen also has its
+own in-app "Write these details to card / tag" button for NDEF-writable tags.
+
+To pay with a Gooption tag on the phone: open **Gooption Card & Tag** in the
+app, hold the written tag behind the phone; the phone reads the NDEF JSON (or
+URI query `proxipay://pay?merchant=...&amount=...&tag=...`, key=value text,
+`GOOPTION|merchant|amount|tagId`, or falls back to the NFC UID as `tagId`),
+auto-fills merchant/amount, and after fingerprint confirmation debits the
+wallet through `POST /api/payments/gooption`.
 
 ## Phone HCE taps with this reader
 
@@ -197,5 +244,6 @@ for the next tap.
 ## Not included yet
 
 - ISO-DEP/RATS/APDU reading on the HW-147C (phone HCE token AID not read).
-- MIFARE Classic sector authentication, block read/write, NDEF read/write.
+- MIFARE Classic sector authentication and block read/write (NDEF writing works
+  for NTAG/Type 2 tags only, not MIFARE Classic).
 - Real TTS audio files/AI voice service for the DFPlayer.

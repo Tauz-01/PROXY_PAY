@@ -122,6 +122,17 @@ public final class ApiModels {
         public Boolean alreadyRegistered;
     }
 
+    /** POST /api/cards/link: link a card/tag UID read by the phone to this account. */
+    public static class LinkCardRequest {
+        public String uid;
+        public String label;
+
+        public LinkCardRequest(String uid, String label) {
+            this.uid = uid;
+            this.label = label;
+        }
+    }
+
     /** PATCH /api/cards/{cardId}: send only the field(s) being changed. */
     public static class UpdateCardRequest {
         public Boolean active;
@@ -134,6 +145,26 @@ public final class ApiModels {
             this.active = active;
             this.label = label;
         }
+    }
+
+    /** POST /api/payments/gooption: direct wallet payment from a tapped NFC tag/card. */
+    public static class GooptionPayRequest {
+        public String merchant;
+        public double amount;
+        public String tagId;
+        public String clientRequestId;
+    }
+
+    public static class GooptionPayResponse {
+        public String status;
+        public String message;
+        public boolean duplicate;
+        public String transactionId;
+        public String referenceId;
+        public String merchant;
+        public String tagId;
+        public double amount;
+        public double balance;
     }
 
     public static class ApiError {

@@ -38,9 +38,17 @@ public interface ApiService {
     @POST("api/payments/tap-tokens")
     Call<ApiModels.TapTokenResponse> createTapToken(@Body ApiModels.CreateTapTokenRequest body);
 
+    /** Debits the signed-in customer's wallet for a Gooption NFC card/tag payment. */
+    @POST("api/payments/gooption")
+    Call<ApiModels.GooptionPayResponse> payWithGooption(@Body ApiModels.GooptionPayRequest body);
+
     /** Registered NFC cards owned by the authenticated customer (newest first). */
     @GET("api/cards")
     Call<List<ApiModels.RegisteredCard>> cards();
+
+    /** Link an NFC card/tag scanned by the phone to the signed-in customer. */
+    @POST("api/cards/link")
+    Call<ApiModels.RegisteredCard> linkCard(@Body ApiModels.LinkCardRequest body);
 
     /** Enable/disable or rename one of the customer's registered cards. */
     @PATCH("api/cards/{cardId}")

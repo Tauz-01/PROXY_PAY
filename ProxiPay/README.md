@@ -23,6 +23,10 @@
 8. PayActivity      - Tap & Pay screen: enter the amount, confirm with fingerprint,
                       then tap the terminal; opens SuccessActivity after payment.
 9. ProfileActivity  - details, daily spending limit, block card switch, log out.
+10. GooptionActivity - Home > Gooption Card & Tag: Gooption logo card flips on open,
+                        then the NFC reader detects a Gooption NFC card/tag placed behind
+                        the phone, auto-fills merchant + amount, and pays from the wallet
+                        after fingerprint (POST /api/payments/gooption).
 
 ## Rules built into the wallet (Store.java)
 - Payment fails if the card is blocked, the balance is too low, or the daily limit is reached.
@@ -86,6 +90,26 @@ The app talks to the Spring Boot backend in `..\proxipay-backend`.
    still has to send the ISO-DEP APDUs — the existing HW-147C/Si512 sketch does
    not read APDUs. The tap-token HCE service (`TapTokenHceService`, AID
    `F050524F5849504159`) is unchanged and independent.
+
+8. Gooption Card & Tag (Home > Gooption Card & Tag): the screen runs Android NFC
+   reader mode while in the foreground. On open the Gooption card flips (front logo
+   card <-> back "hold card/tag behind phone"). When an NFC tag/card is detected the
+   NDEF payload is parsed and the merchant + amount fields are filled automatically,
+   the card flips back, and "Pay from wallet" confirms with fingerprint then calls
+   `POST /api/payments/gooption` (JWT). The backend debits the wallet atomically,
+   enforces block/daily-limit/balance rules, is idempotent per `clientRequestId`,
+   and records a PAY transaction with provider `GOOPTION_TAG` / "Gooption Card"
+   (sub = merchant) visible in History. Success opens SuccessActivity and updates
+   the cached balance/history.
+   Tag payload formats accepted (any NDEF Text/URI/MIME record):
+   - JSON: `{"merchant":"Cafe","amount":50,"tagId":"TAG-1"}`
+   - URI: `proxipay://pay?merchant=Cafe&amount=50&tag=TAG-1` or
+     `https://gooption.example/pay?merchant=Cafe&amount=50`
+   - Key/value text: `merchant=Cafe&amount=50&tagId=TAG-1` (also newline separated)
+   - Pipe text: `GOOPTION|Cafe|50|TAG-1`
+   `pn`/`am` UPI-style keys are accepted; if `tagId`/`tag` is missing the NFC UID is
+   used. A "No NFC tag? Tap to fill demo details" link fills sample data for
+   emulators/NFC-less phones. The standard `NFC` permission is already declared.
 
 ## Notes
 - Store.java still caches user/wallet/history in SharedPreferences for offline

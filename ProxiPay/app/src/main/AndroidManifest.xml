@@ -46,6 +46,7 @@
         <activity android:name=".PayActivity" android:exported="false" />
         <activity android:name=".ProfileActivity" android:exported="false" />
         <activity android:name=".CardsActivity" android:exported="false" />
+        <activity android:name=".GooptionActivity" android:exported="false" />
 
         <!--
           HCE endpoint that exposes the single-use tap token to an

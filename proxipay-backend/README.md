@@ -110,9 +110,9 @@ mvn test
 ```
 
 The suite runs on an in-memory H2 database in PostgreSQL mode. It currently
-contains **32 tests**: Phase 1 API tests, wallet concurrency tests, terminal API
-tests, registered-card tests and terminal concurrency tests. PostgreSQL is not
-required for tests.
+contains **39 tests**: Phase 1 API tests, wallet concurrency tests, terminal API
+tests, registered-card tests, Gooption card/tag payment tests and terminal
+concurrency tests. PostgreSQL is not required for tests.
 
 ---
 
@@ -160,6 +160,7 @@ Terminal API calls do **not** use a JWT. A customer JWT cannot call
 | `PATCH` | `/api/terminals/{terminalId}/status` | JWT | `ACTIVE` / `INACTIVE` |
 | `POST` | `/api/terminals/{terminalId}/rotate-key` | JWT | Rotate key, returns new key once |
 | `POST` | `/api/payments/tap-tokens` | JWT | Create a single-use customer tap token |
+| `POST` | `/api/payments/gooption` | JWT | Direct wallet payment from a Gooption NFC card/tag scan |
 | `POST` | `/api/terminal/cards` | Terminal headers | Register a tapped NFC card using a customer tap token |
 | `GET` | `/api/cards` | JWT | List the customer's registered NFC cards |
 | `PATCH` | `/api/cards/{cardId}` | JWT | Enable/disable or relabel a registered card |
@@ -598,6 +599,49 @@ Every successful terminal payment is stored in the customer's wallet history as
 
 Declined attempts are not inserted into user history because they do not move
 money.
+
+### 4.9 Gooption card/tag payment (customer JWT)
+
+The Android Gooption screen reads merchant, amount and an optional tag id from an
+NFC tag's NDEF payload, then debits the signed-in customer's wallet directly:
+
+```http
+POST /api/payments/gooption
+Authorization: Bearer <JWT>
+Content-Type: application/json
+
+{
+  "merchant": "Gooption Cafe",
+  "amount": 120.50,
+  "tagId": "TAG-0001",
+  "clientRequestId": "GOOP-1797358363285"
+}
+```
+
+- `clientRequestId` is idempotent per wallet: replaying it with the same details
+  returns the original payment with `"duplicate": true` and no second debit;
+  reusing it with different details returns `409`.
+- Enforces the same rules as terminal payments: blocked card (`409`), daily
+  limit (`409`), insufficient balance (`409`), amount 1.00-10000.00 (`400`).
+- Records a `PAY` transaction with provider `GOOPTION_TAG` ("Gooption Card") and
+  `sub` = merchant so it appears in History.
+
+Success response `200`:
+
+```json
+{
+  "status": "SUCCESS",
+  "message": "Payment successful",
+  "duplicate": false,
+  "transactionId": "6a084e2b-59e3-4877-a9bc-410e7263f8df",
+  "referenceId": "TXN-...",
+  "merchant": "Gooption Cafe",
+  "tagId": "TAG-0001",
+  "amount": 120.50,
+  "balance": 379.50,
+  "transaction": { "...": "same shape as history item" }
+}
+```
 
 ---
 

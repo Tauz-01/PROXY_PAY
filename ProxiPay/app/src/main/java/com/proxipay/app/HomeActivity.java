@@ -46,6 +46,7 @@ public class HomeActivity extends AppCompatActivity {
         findViewById(R.id.tilePay).setOnClickListener(v -> open(PayActivity.class));
         findViewById(R.id.rowHowTo).setOnClickListener(v -> open(PayActivity.class));
         findViewById(R.id.rowCards).setOnClickListener(v -> open(CardsActivity.class));
+        findViewById(R.id.rowGooption).setOnClickListener(v -> open(GooptionActivity.class));
         findViewById(R.id.tileHistory).setOnClickListener(v -> open(HistoryActivity.class));
         findViewById(R.id.tvSeeAll).setOnClickListener(v -> open(HistoryActivity.class));
         findViewById(R.id.btnBell).setOnClickListener(v -> showNotifications());
