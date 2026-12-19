@@ -8,16 +8,35 @@ import com.proxipay.backend.exception.BadRequestException;
 import com.proxipay.backend.exception.ResourceNotFoundException;
 import com.proxipay.backend.repository.PaymentAuthorizationRepository;
 import com.proxipay.backend.repository.UserRepository;
+import com.proxipay.backend.util.Hashing;
 import com.proxipay.backend.util.SecureTokens;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.UUID;
 
+/**
+ * Issues and validates short-lived, single-use tap authorizations.
+ *
+ * <p>Authorization guarantees kept by this service:
+ * <ul>
+ *   <li>The secret is 256 bits from {@code SecureRandom}; only its SHA-256 hash
+ *       is stored, never the secret itself.</li>
+ *   <li>The row is locked with {@code SELECT ... FOR UPDATE} during
+ *       validation, so two terminals cannot spend the same token.</li>
+ *   <li>A token is rejected if already used or past its TTL.</li>
+ *   <li>The token carries a max amount and an optional terminal binding,
+ *       enforced by the payment service.</li>
+ * </ul>
+ * SHA-256 is appropriate here because the input is a high-entropy random
+ * secret, not a low-entropy user password: there is nothing to brute-force.
+ * bcrypt's key stretching only added latency to every tap.
+ */
 @Service
 public class TapTokenService {
 
@@ -29,16 +48,13 @@ public class TapTokenService {
 
     private final PaymentAuthorizationRepository authorizationRepository;
     private final UserRepository userRepository;
-    private final PasswordEncoder passwordEncoder;
 
     public TapTokenService(
             PaymentAuthorizationRepository authorizationRepository,
-            UserRepository userRepository,
-            PasswordEncoder passwordEncoder
+            UserRepository userRepository
     ) {
         this.authorizationRepository = authorizationRepository;
         this.userRepository = userRepository;
-        this.passwordEncoder = passwordEncoder;
     }
 
     @Transactional
@@ -65,7 +81,11 @@ public class TapTokenService {
 
         PaymentAuthorization authorization = new PaymentAuthorization(
                 user,
-                passwordEncoder.encode(secret),
+                // The secret is 256 bits from SecureRandom, not a user password,
+                // so a fast one-way hash is enough; bcrypt stretching only added
+                // tap latency. Lookup is by id, and the hash is compared in
+                // constant time (see validateAndLock).
+                Hashing.sha256Hex(secret),
                 maxAmount,
                 expiresAt,
                 terminalId
@@ -75,8 +95,17 @@ public class TapTokenService {
         String token = authorization.getId() + "." + secret;
         // Demo convenience: the terminal can pick this up automatically so the
         // user never has to copy/paste the token. Still single-use + short TTL.
-        authorization.setRawToken(token);
-        authorizationRepository.saveAndFlush(authorization);
+        //
+        // Offline-prepared tokens deliberately skip this: the pending-token
+        // poll only returns rows with a rawToken, so a token cached on the
+        // phone stays invisible to the terminal until the customer confirms
+        // and the phone hands it over over BLE.
+        if (!Boolean.TRUE.equals(request.offline())) {
+            authorization.setRawToken(token);
+        }
+        // The entity is managed inside this transaction, so dirty checking
+        // persists rawToken on commit. A second saveAndFlush would only add a
+        // database round trip to the arming latency.
         return new TapTokenResponse(
                 token,
                 "TapToken",
@@ -107,7 +136,9 @@ public class TapTokenService {
                         "Customer tap token is invalid"
                 ));
 
-        if (!passwordEncoder.matches(parsed.secret(), authorization.getTokenHash())) {
+        if (!constantTimeEquals(
+                Hashing.sha256Hex(parsed.secret()),
+                authorization.getTokenHash())) {
             throw new PaymentAuthorizationException(
                     "INVALID_CUSTOMER_TOKEN",
                     "Customer tap token is invalid"
@@ -126,6 +157,20 @@ public class TapTokenService {
             );
         }
         return authorization;
+    }
+
+    /**
+     * Compares the expected and stored hashes without leaking how many leading
+     * characters matched. Both values are fixed-length SHA-256 hex strings.
+     */
+    private static boolean constantTimeEquals(String expected, String actual) {
+        if (expected == null || actual == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.US_ASCII),
+                actual.getBytes(StandardCharsets.US_ASCII)
+        );
     }
 
     private ParsedToken parse(String rawToken) {

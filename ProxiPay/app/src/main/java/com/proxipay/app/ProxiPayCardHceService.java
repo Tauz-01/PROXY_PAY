@@ -60,6 +60,13 @@ public class ProxiPayCardHceService extends HostApduService {
     /** Android HCE short response APDUs carry at most 255 data bytes. */
     private static final int MAX_RESPONSE_DATA = 255;
 
+    /**
+     * Cached ASCII payload. Building it on the first APDU (binder thread) keeps
+     * the SharedPreferences read off the main thread, and caching avoids
+     * re-encoding the UID on every command.
+     */
+    private volatile byte[] cachedPayload;
+
     @Override
     public byte[] processCommandApdu(byte[] apdu, Bundle extras) {
         if (apdu == null || apdu.length < 4) {
@@ -136,7 +143,12 @@ public class ProxiPayCardHceService extends HostApduService {
 
     /** ASCII hex virtual card UID served by READ BINARY. */
     private byte[] cardPayload() {
-        return HceCardIdentity.getUidHex(this).getBytes(StandardCharsets.US_ASCII);
+        byte[] payload = cachedPayload;
+        if (payload == null) {
+            payload = HceCardIdentity.getUidHex(this).getBytes(StandardCharsets.US_ASCII);
+            cachedPayload = payload;
+        }
+        return payload;
     }
 
     private static byte[] hex(String value) {

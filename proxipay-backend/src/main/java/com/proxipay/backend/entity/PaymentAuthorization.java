@@ -26,7 +26,13 @@ import java.util.UUID;
         name = "payment_authorizations",
         indexes = {
                 @Index(name = "idx_payment_authorizations_user", columnList = "user_id"),
-                @Index(name = "idx_payment_authorizations_expiry", columnList = "expires_at")
+                @Index(name = "idx_payment_authorizations_expiry", columnList = "expires_at"),
+                // Covers the hot "newest pending tap" query the terminal polls:
+                // used_at IS NULL AND expires_at > now ORDER BY created_at DESC.
+                @Index(
+                        name = "idx_payment_authorizations_pending",
+                        columnList = "used_at, expires_at, created_at"
+                )
         }
 )
 public class PaymentAuthorization {

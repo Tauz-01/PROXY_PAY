@@ -29,6 +29,8 @@ import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.biometric.BiometricManager;
@@ -79,6 +81,10 @@ public class GooptionActivity extends AppCompatActivity {
     private long lastHandledAt = 0L;
     private boolean linkingCard = false;
 
+    // Payment confirmation page opened after a successful card/tag read.
+    private ActivityResultLauncher<Intent> nfcPaymentLauncher;
+    private volatile boolean awaitingPaymentResult = false;
+
     // In-app NDEF writer: lets the phone program a blank/other Gooption tag.
     private volatile boolean writeArmed = false;
     private volatile String pendingWritePayload = null;
@@ -87,6 +93,15 @@ public class GooptionActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_gooption);
+
+        nfcPaymentLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                result -> {
+                    awaitingPaymentResult = false;
+                    // The same card may still be on the reader when we come back.
+                    lastHandledUid = "";
+                    lastHandledAt = 0L;
+                });
 
         cardFront = findViewById(R.id.cardFront);
         cardBack = findViewById(R.id.cardBack);
@@ -175,8 +190,17 @@ public class GooptionActivity extends AppCompatActivity {
                     | NfcAdapter.FLAG_READER_NFC_B
                     | NfcAdapter.FLAG_READER_NFC_F
                     | NfcAdapter.FLAG_READER_NFC_V
-                    | NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS;
-            nfcAdapter.enableReaderMode(this, this::onTagDiscovered, flags, null);
+                    | NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
+                    // The platform would otherwise read and parse NDEF before
+                    // handing us the tag; we read it ourselves in
+                    // GooptionTagParser, so skipping that check saves the
+                    // first-read delay.
+                    | NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK;
+            Bundle extras = new Bundle();
+            // Default is 125 ms; a shorter presence check re-detects the tag
+            // faster on repeated taps.
+            extras.putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 100);
+            nfcAdapter.enableReaderMode(this, this::onTagDiscovered, flags, extras);
         } catch (Exception ignored) {
         }
     }
@@ -191,6 +215,7 @@ public class GooptionActivity extends AppCompatActivity {
 
     /** Called on an NFC binder thread. */
     private void onTagDiscovered(Tag tag) {
+        if (awaitingPaymentResult) return;
         String uid = tag == null ? "" : bytesToHex(tag.getId());
         if (writeArmed) {
             final String payload = pendingWritePayload;
@@ -207,7 +232,7 @@ public class GooptionActivity extends AppCompatActivity {
                 + " tagId=" + parsed.tagId + " raw=" + parsed.raw);
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed() || paying) return;
-            handleTagResult(parsed);
+            handleTagResult(parsed, true);
         });
     }
 
@@ -329,6 +354,10 @@ public class GooptionActivity extends AppCompatActivity {
     }
 
     private void handleTagResult(GooptionTagParser.Result data) {
+        handleTagResult(data, false);
+    }
+
+    private void handleTagResult(GooptionTagParser.Result data, boolean openPaymentPage) {
         if (data == null) return;
         long now = SystemClock.elapsedRealtime();
         if (data.uid != null && !data.uid.isEmpty()
@@ -363,11 +392,14 @@ public class GooptionActivity extends AppCompatActivity {
         if (data.hasDetails() && amountInRange) {
             vibrate();
             flipCard(false);
-            tvStatus.setText("Gooption card detected \u2014 details filled automatically");
+            tvStatus.setText(openPaymentPage
+                    ? "Gooption card detected \u2014 confirm the payment"
+                    : "Gooption card detected \u2014 details filled automatically");
             tvStatus.setTextColor(getColor(R.color.green));
             pulse(etMerchant);
             pulse(etAmount);
             hideKeyboard();
+            if (openPaymentPage) launchNfcPayment(data);
         } else if (filledAny) {
             vibrate();
             flipCard(false);
@@ -390,6 +422,22 @@ public class GooptionActivity extends AppCompatActivity {
             }
         }
         updatePayButton();
+    }
+
+    /**
+     * Opens the confirmation page for a card/tag that carried valid details.
+     * Reader mode stops while that page is in front (onPause) and resumes when
+     * the customer comes back.
+     */
+    private void launchNfcPayment(GooptionTagParser.Result data) {
+        if (awaitingPaymentResult || isFinishing() || isDestroyed()) return;
+        awaitingPaymentResult = true;
+        Intent intent = new Intent(this, NfcPaymentActivity.class);
+        intent.putExtra(NfcPaymentActivity.EXTRA_MERCHANT, data.merchant);
+        intent.putExtra(NfcPaymentActivity.EXTRA_AMOUNT, data.amount == null ? 0.0 : data.amount);
+        intent.putExtra(NfcPaymentActivity.EXTRA_TAG_ID, data.tagId);
+        intent.putExtra(NfcPaymentActivity.EXTRA_CARD_UID, data.uid);
+        nfcPaymentLauncher.launch(intent);
     }
 
     private void applyDemoTag() {
@@ -588,6 +636,12 @@ public class GooptionActivity extends AppCompatActivity {
         }
         final double amount = parsedAmount;
         hideKeyboard();
+
+        // Security off (set in My Cards): no fingerprint, pay immediately.
+        if (!Store.isSecurityEnabled(this)) {
+            executePay(merchant, amount);
+            return;
+        }
 
         final int auth = BiometricManager.Authenticators.BIOMETRIC_WEAK
                 | BiometricManager.Authenticators.DEVICE_CREDENTIAL;

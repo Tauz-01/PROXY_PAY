@@ -9,6 +9,7 @@ import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.materialswitch.MaterialSwitch;
 
 import java.time.Instant;
 import java.time.ZoneId;
@@ -97,15 +98,20 @@ public class CardsAdapter extends RecyclerView.Adapter<CardsAdapter.VH> {
         }
         h.tvMeta.setText(meta.length() == 0 ? "Registered card" : meta.toString());
 
-        h.btnToggle.setText(active ? "Disable" : "Enable");
-        h.btnToggle.setTextColor(active ? 0xFFFF6B6B : 0xFF3DDC97);
-        h.btnToggle.setEnabled(actionsEnabled);
+        // Clear the listener before setting state, otherwise setChecked would
+        // fire onToggle during rebinding.
+        h.switchActive.setOnCheckedChangeListener(null);
+        h.switchActive.setChecked(active);
+        h.switchActive.setEnabled(actionsEnabled);
         h.btnRename.setEnabled(actionsEnabled);
         h.btnDelete.setEnabled(actionsEnabled);
 
-        h.btnToggle.setOnClickListener(v -> {
-            if (!actionsEnabled) return;
-            listener.onToggle(card, !active);
+        h.switchActive.setOnCheckedChangeListener((button, checked) -> {
+            if (!actionsEnabled) {
+                button.setChecked(active);
+                return;
+            }
+            listener.onToggle(card, checked);
         });
         h.btnRename.setOnClickListener(v -> {
             if (!actionsEnabled) return;
@@ -136,7 +142,8 @@ public class CardsAdapter extends RecyclerView.Adapter<CardsAdapter.VH> {
 
     static class VH extends RecyclerView.ViewHolder {
         TextView tvLabel, tvUid, tvAmount, tvStatus, tvMeta;
-        MaterialButton btnToggle, btnRename, btnDelete;
+        MaterialSwitch switchActive;
+        MaterialButton btnRename, btnDelete;
 
         VH(@NonNull View v) {
             super(v);
@@ -145,7 +152,7 @@ public class CardsAdapter extends RecyclerView.Adapter<CardsAdapter.VH> {
             tvAmount = v.findViewById(R.id.tvAmount);
             tvStatus = v.findViewById(R.id.tvStatus);
             tvMeta = v.findViewById(R.id.tvMeta);
-            btnToggle = v.findViewById(R.id.btnToggle);
+            switchActive = v.findViewById(R.id.switchActive);
             btnRename = v.findViewById(R.id.btnRename);
             btnDelete = v.findViewById(R.id.btnDelete);
         }

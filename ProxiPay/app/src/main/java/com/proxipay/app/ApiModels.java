@@ -127,6 +127,8 @@ public final class ApiModels {
         public double maxAmount;
         public Integer ttlSeconds;
         public String terminalId;
+        /** Keeps the token out of the terminal's pending poll until the phone sends it. */
+        public Boolean offline;
     }
 
     public static class TapTokenResponse {

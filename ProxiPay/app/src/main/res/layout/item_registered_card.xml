@@ -100,15 +100,13 @@
         android:gravity="end"
         android:orientation="horizontal">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnToggle"
-            style="@style/Widget.Material3.Button.TextButton"
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/switchActive"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:minWidth="0dp"
-            android:paddingStart="10dp"
-            android:paddingEnd="10dp"
-            android:text="Disable"
+            android:layout_marginEnd="4dp"
+            android:text="Active"
+            android:textColor="@color/text_secondary"
             android:textSize="12sp" />
 
         <com.google.android.material.button.MaterialButton
@@ -119,7 +117,7 @@
             android:minWidth="0dp"
             android:paddingStart="10dp"
             android:paddingEnd="10dp"
-            android:text="Rename"
+            android:text="Edit"
             android:textColor="@color/purple_light"
             android:textSize="12sp" />
 

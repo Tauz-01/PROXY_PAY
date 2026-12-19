@@ -31,6 +31,18 @@ public record CreateTapTokenRequest(
 
         @JsonAlias({"terminal_id"})
         @Size(max = 40, message = "terminalId must be at most 40 characters")
-        String terminalId
+        String terminalId,
+
+        /**
+         * When true the token is prepared for offline use: it is returned to
+         * the phone but kept out of the terminal's pending-token poll, so it
+         * cannot be spent before the customer confirms. The phone delivers it
+         * over BLE at payment time.
+         */
+        @JsonAlias({"offline_only", "offline"})
+        Boolean offline
 ) {
+    public CreateTapTokenRequest(BigDecimal maxAmount, Integer ttlSeconds, String terminalId) {
+        this(maxAmount, ttlSeconds, terminalId, false);
+    }
 }

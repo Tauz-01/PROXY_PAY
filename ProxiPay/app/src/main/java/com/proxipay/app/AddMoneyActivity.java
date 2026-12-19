@@ -201,7 +201,9 @@ public class AddMoneyActivity extends AppCompatActivity {
                 Response<ApiModels.TopUpConfirmResponse> resp = Api.service(this).topUpConfirm(req).execute();
                 if (resp.isSuccessful() && resp.body() != null) {
                     ApiModels.TopUpConfirmResponse body = resp.body();
-                    Store.setBalance(this, Math.round(body.balance));
+                    Store.setWallet(this, Math.round(body.balance),
+                            Store.isBlocked(this), Store.getDailyLimit(this));
+                    Sync.refresh(this, null);
 
                     Api.onMain(() -> {
                         if ("SUCCESS".equalsIgnoreCase(body.status)) {

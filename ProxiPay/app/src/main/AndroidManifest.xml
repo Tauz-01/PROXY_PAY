@@ -2,10 +2,30 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Card emulation: the phone can act as the tap card for an ISO-DEP terminal reader. -->
     <uses-permission android:name="android.permission.NFC" />
+
+    <!-- BLE link to the terminal: sends the armed tap token and receives the
+         payment receipt. Optional; HTTP polling remains the fallback. -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.ACCESS_FINE_LOCATION"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature
+        android:name="android.hardware.bluetooth_le"
+        android:required="false" />
 
     <!-- NFC is optional so the app still installs on emulators / NFC-less phones
          (the Pay screen then falls back to the serial "Copy token" flow). -->
@@ -47,6 +67,7 @@
         <activity android:name=".ProfileActivity" android:exported="false" />
         <activity android:name=".CardsActivity" android:exported="false" />
         <activity android:name=".GooptionActivity" android:exported="false" />
+        <activity android:name=".NfcPaymentActivity" android:exported="false" />
 
         <!--
           HCE endpoint that exposes the single-use tap token to an

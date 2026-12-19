@@ -157,6 +157,7 @@ volatile bool bleDeviceConnected = false;
 volatile bool bleTokenPending = false;
 String blePendingToken = "";
 double blePendingAmount = 0.0;
+#define BLE_DEVICE_NAME  "ProxiPay-Terminal"
 #define BLE_SERVICE_UUID "a1b2c3d4-0001-4a5b-8c9d-000000000001"
 #define BLE_TOKEN_UUID   "a1b2c3d4-0002-4a5b-8c9d-000000000001"
 #define BLE_RECEIPT_UUID "a1b2c3d4-0003-4a5b-8c9d-000000000001"
@@ -1734,7 +1735,7 @@ void bleNotifyReceipt(const String &json) {
 }
 
 void setupBle() {
-  BLEDevice::init("ProxiPay-Terminal");
+  BLEDevice::init(BLE_DEVICE_NAME);
   BLEDevice::setMTU(247);
   bleServer = BLEDevice::createServer();
   bleServer->setCallbacks(new BleServerCallbacks());
@@ -1754,12 +1755,18 @@ void setupBle() {
   service->start();
 
   BLEAdvertising *advertising = BLEDevice::getAdvertising();
+  // Explicit name so scanners (and the phone's Bluetooth list) can show it.
+  advertising->setName(BLE_DEVICE_NAME);
   advertising->addServiceUUID(BLE_SERVICE_UUID);
   advertising->setScanResponse(true);
   advertising->setMinPreferred(0x06);
   advertising->setMaxPreferred(0x12);
   BLEDevice::startAdvertising();
-  Serial.println("BLE: advertising as ProxiPay-Terminal");
+  Serial.print("BLE: advertising as ");
+  Serial.print(BLE_DEVICE_NAME);
+  Serial.print(" (address ");
+  Serial.print(BLEDevice::getAddress().toString().c_str());
+  Serial.println(")");
 }
 
 // Called from loop(): the BLE callback only queues the token so the blocking

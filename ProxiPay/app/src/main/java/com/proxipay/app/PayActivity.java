@@ -5,7 +5,11 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Typeface;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.Editable;
@@ -20,6 +24,7 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
+import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
 import com.google.android.material.button.MaterialButton;
@@ -28,10 +33,12 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import retrofit2.Response;
 
@@ -60,9 +67,31 @@ public class PayActivity extends AppCompatActivity {
     private static final double MAX_AMOUNT = 10000.00;
     private static final double SETUP_TOKEN_MAX_AMOUNT = 10000.00;
     private static final int TOKEN_TTL_SECONDS = 120;
+    private static final int REQ_BLE_PERMISSIONS = 71;
     /** Fast poll so the success screen opens almost as soon as the terminal pays. */
     private static final long POLL_INTERVAL_MS = 250L;
     private static final long TAP_WINDOW_MS = (TOKEN_TTL_SECONDS - 2L) * 1000L;
+
+    /**
+     * Dedicated executor for the finger-to-ready path. Using Sync's single IO
+     * thread here would queue token creation behind unrelated wallet/history
+     * refreshes and add hundreds of milliseconds to every tap.
+     */
+    private static final ExecutorService PAYMENT_IO = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "proxipay-tap-arm");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /**
+     * Separate thread for preparing offline taps. Kept apart from PAYMENT_IO so
+     * a slow prefetch request can never delay an actual payment arming.
+     */
+    private static final ExecutorService PREFETCH_IO = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "proxipay-tap-prefetch");
+        t.setDaemon(true);
+        return t;
+    });
 
     private ValueAnimator pulse;
     private View[] rings;
@@ -83,6 +112,21 @@ public class PayActivity extends AppCompatActivity {
     private volatile Set<String> baselineTxnIds = new HashSet<>();
     private final AtomicBoolean pollStop = new AtomicBoolean(true);
     private ScheduledExecutorService poller;
+
+    // BLE link to the terminal: token out, receipt back. Optional, polling is
+    // the fallback when Bluetooth is off or unsupported.
+    private BleReceiptClient bleClient;
+    private String pendingBleToken;
+    private double pendingBleMaxAmount;
+    private volatile boolean prefetching;
+
+    /**
+     * Baseline captured while the fingerprint prompt is on screen, so the
+     * network round trip overlaps with the user's biometric instead of
+     * following it. Invalidated by {@link #cancelPrefetch()}.
+     */
+    private volatile Set<String> prefetchedBaseline;
+    private final AtomicInteger baselineGeneration = new AtomicInteger();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -196,7 +240,9 @@ public class PayActivity extends AppCompatActivity {
 
                     @Override
                     public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
-                        // Cancelled: nothing to do.
+                        // Cancelled: drop the prefetched baseline so a later
+                        // confirmation cannot reuse a stale snapshot.
+                        cancelPrefetch();
                     }
                 });
 
@@ -205,7 +251,51 @@ public class PayActivity extends AppCompatActivity {
                 .setSubtitle("Allow up to " + Store.rupeesWithPaise(payAmount) + " for " + DEMO_MERCHANT)
                 .setAllowedAuthenticators(auth)
                 .build();
+        // Warm the baseline while the fingerprint sheet is open.
+        prefetchBaseline();
         prompt.authenticate(info);
+    }
+
+    /**
+     * Fetches the recent transaction ids in the background so the arming path
+     * only has to create the tap token. Results are accepted only while the
+     * generation is still current, so cancelling or re-prompting cannot reuse
+     * an old snapshot.
+     */
+    private void prefetchBaseline() {
+        if (creating || waitingForTap || launchingSuccess) return;
+        final int generation = baselineGeneration.incrementAndGet();
+        prefetchedBaseline = null;
+        PAYMENT_IO.execute(() -> {
+            Set<String> ids = fetchBaselineIds();
+            if (ids != null && baselineGeneration.get() == generation) {
+                prefetchedBaseline = ids;
+            }
+        });
+    }
+
+    private void cancelPrefetch() {
+        baselineGeneration.incrementAndGet();
+        prefetchedBaseline = null;
+    }
+
+    /** Recent transaction ids, or null when the request failed. Runs on a background thread. */
+    private Set<String> fetchBaselineIds() {
+        try {
+            Response<ApiModels.PageResponse<ApiModels.Transaction>> resp =
+                    Api.service(this).transactions(5).execute();
+            if (!resp.isSuccessful() || resp.body() == null) return null;
+            Set<String> ids = new HashSet<>();
+            List<ApiModels.Transaction> items = resp.body().items;
+            if (items != null) {
+                for (ApiModels.Transaction t : items) {
+                    if (t != null && t.id != null) ids.add(t.id);
+                }
+            }
+            return ids;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /**
@@ -285,9 +375,9 @@ public class PayActivity extends AppCompatActivity {
     }
 
     /**
-     * After fingerprint: snapshot the current transaction ids, create a fresh
-     * tap token (arms HCE if supported) and start watching for the terminal
-     * payment. No token needs to be copied or typed anywhere.
+     * After fingerprint: creates a fresh tap token, or reuses a pre-authorized
+     * one when the phone is offline, then arms HCE (if supported), starts the
+     * BLE receipt link and watches for the terminal payment.
      */
     private void armTapPayment() {
         if (creating || waitingForTap || launchingSuccess) return;
@@ -295,30 +385,54 @@ public class PayActivity extends AppCompatActivity {
             resetIdle();
             return;
         }
+
+        final boolean online = isOnline();
+        final OfflineTokens.Entry cached = online ? null : OfflineTokens.take(payAmount);
+        if (!online && cached == null) {
+            Toast.makeText(this,
+                    "No internet and no saved tap. Connect once so a tap can be prepared.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
         creating = true;
         btnSimulate.setEnabled(false);
         btnSimulate.setText("Arming tap payment...");
         tvTapTitle.setText("Getting ready...");
-        tvHint.setText("Checking your wallet and arming the tap. Keep this screen open.");
+        tvHint.setText(online
+                ? "Checking your wallet and arming the tap. Keep this screen open."
+                : "Offline: using a saved tap. Keep this screen open.");
 
-        Sync.io(() -> {
+        // Consume the baseline captured during the fingerprint prompt (if any).
+        final Set<String> prefetched = prefetchedBaseline;
+        prefetchedBaseline = null;
+        baselineGeneration.incrementAndGet();
+
+        PAYMENT_IO.execute(() -> {
+            if (cached != null) {
+                Api.onMain(() -> armReady(cached.token, cached.maxAmount,
+                        cached.remainingSeconds(), new HashSet<>()));
+                return;
+            }
             try {
                 ApiService api = Api.service(this);
-                Response<ApiModels.PageResponse<ApiModels.Transaction>> baselineResp =
-                        api.transactions(5).execute();
-                if (!baselineResp.isSuccessful() || baselineResp.body() == null) {
-                    final String message = Sync.httpError(baselineResp);
-                    Api.onMain(() -> tokenFailed(message));
-                    return;
-                }
-
-                Set<String> baseline = new HashSet<>();
-                List<ApiModels.Transaction> items = baselineResp.body().items;
-                if (items != null) {
-                    for (ApiModels.Transaction t : items) {
-                        if (t != null && t.id != null) baseline.add(t.id);
+                Set<String> resolvedBaseline = prefetched;
+                if (resolvedBaseline == null) {
+                    resolvedBaseline = new HashSet<>();
+                    try {
+                        Response<ApiModels.PageResponse<ApiModels.Transaction>> baselineResp =
+                                api.transactions(5).execute();
+                        if (baselineResp.isSuccessful() && baselineResp.body() != null
+                                && baselineResp.body().items != null) {
+                            for (ApiModels.Transaction t : baselineResp.body().items) {
+                                if (t != null && t.id != null) resolvedBaseline.add(t.id);
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // Network vanished: the BLE receipt still confirms the payment.
                     }
                 }
+                final Set<String> baseline = resolvedBaseline;
 
                 ApiModels.CreateTapTokenRequest request = new ApiModels.CreateTapTokenRequest();
                 request.maxAmount = payAmount;
@@ -326,29 +440,39 @@ public class PayActivity extends AppCompatActivity {
                 Response<ApiModels.TapTokenResponse> response =
                         api.createTapToken(request).execute();
                 if (!response.isSuccessful() || response.body() == null) {
-                    final String message = Sync.parseError(response);
-                    Api.onMain(() -> tokenFailed(message));
+                    fallbackOrFail(Sync.parseError(response), baseline);
                     return;
                 }
 
                 final ApiModels.TapTokenResponse token = response.body();
-                Api.onMain(() -> armReady(token, baseline));
+                Api.onMain(() -> armReady(token.token, token.maxAmount,
+                        token.expiresInSeconds, baseline));
             } catch (Exception e) {
-                final String message = Sync.friendly(e, this);
-                Api.onMain(() -> tokenFailed(message));
+                fallbackOrFail(Sync.friendly(e, this), new HashSet<>());
             }
         });
     }
 
-    private void armReady(ApiModels.TapTokenResponse token, Set<String> baseline) {
+    /** Uses a saved offline tap if one matches, otherwise reports the failure. */
+    private void fallbackOrFail(String message, Set<String> baseline) {
+        OfflineTokens.Entry cached = OfflineTokens.take(payAmount);
+        if (cached != null) {
+            Api.onMain(() -> armReady(cached.token, cached.maxAmount,
+                    cached.remainingSeconds(), baseline));
+        } else {
+            Api.onMain(() -> tokenFailed(message));
+        }
+    }
+
+    private void armReady(String token, double maxAmount, long expiresInSeconds,
+                          Set<String> baseline) {
         creating = false;
         if (isFinishing() || isDestroyed()) return;
         if (!resumed) {
             resetIdle();
             return;
         }
-        if (token.token == null || token.token.isEmpty()
-                || token.expiresInSeconds <= 0 || token.maxAmount < 1) {
+        if (token == null || token.isEmpty() || expiresInSeconds <= 0 || maxAmount < 1) {
             resetIdle();
             Toast.makeText(this, "Could not arm the tap. Try again.", Toast.LENGTH_LONG).show();
             return;
@@ -361,10 +485,11 @@ public class PayActivity extends AppCompatActivity {
 
         hceAvailable = HceSupport.isHceAvailable(this);
         if (hceAvailable) {
-            HceTokenVault.activate(token.token, token.maxAmount, token.expiresInSeconds);
+            HceTokenVault.activate(token, maxAmount, expiresInSeconds);
         } else {
             HceTokenVault.clear();
         }
+        startBleReceipt(token, maxAmount);
 
         btnSimulate.setEnabled(false);
         btnSimulate.setText("Waiting for terminal tap...");
@@ -425,6 +550,7 @@ public class PayActivity extends AppCompatActivity {
         waitingForTap = false;
         launchingSuccess = true;
         stopPolling();
+        stopBleReceipt();
         HceTokenVault.clear();
 
         btnSimulate.setEnabled(false);
@@ -440,6 +566,138 @@ public class PayActivity extends AppCompatActivity {
         }
         launchSuccess(txn);
         Sync.refresh(this, null);
+    }
+
+    // ---------- offline tap preparation ----------
+
+    private boolean isOnline() {
+        ConnectivityManager cm =
+                (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) return true;
+        Network network = cm.getActiveNetwork();
+        if (network == null) return false;
+        NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+        return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    }
+
+    /**
+     * Prepares a tap token while online so a later payment can still be armed
+     * with the internet off. In-memory only, and bounded by the backend TTL.
+     */
+    private void prefetchOfflineToken() {
+        if (prefetching || OfflineTokens.size() >= 2) return;
+        if (Store.getToken(this).isEmpty() || !isOnline()) return;
+        prefetching = true;
+        PREFETCH_IO.execute(() -> {
+            try {
+                ApiModels.CreateTapTokenRequest request = new ApiModels.CreateTapTokenRequest();
+                request.maxAmount = MAX_AMOUNT;
+                request.ttlSeconds = 300;
+                // Invisible to the terminal poll: only this phone knows it
+                // until it is handed over over BLE after fingerprint.
+                request.offline = true;
+                Response<ApiModels.TapTokenResponse> response =
+                        Api.service(this).createTapToken(request).execute();
+                if (response.isSuccessful() && response.body() != null) {
+                    ApiModels.TapTokenResponse body = response.body();
+                    OfflineTokens.add(body.token, body.maxAmount, body.expiresInSeconds);
+                }
+            } catch (Exception ignored) {
+                // Offline or backend down: keep whatever is already cached.
+            } finally {
+                prefetching = false;
+            }
+        });
+    }
+
+    // ---------- BLE token / receipt channel ----------
+
+    private void startBleReceipt(String token, double maxAmount) {
+        stopBleReceipt();
+        if (token == null || token.isEmpty()) return;
+        if (!BleReceiptClient.hasPermissions(this)) {
+            pendingBleToken = token;
+            pendingBleMaxAmount = maxAmount;
+            ActivityCompat.requestPermissions(this,
+                    BleReceiptClient.requiredPermissions(), REQ_BLE_PERMISSIONS);
+            return;
+        }
+        bleClient = new BleReceiptClient(this, new BleReceiptClient.Listener() {
+            @Override
+            public void onReceipt(BleReceiptClient.Receipt receipt) {
+                onBleReceipt(receipt);
+            }
+
+            @Override
+            public void onState(String state) {
+                // Progress only; the tap hint already explains what to do.
+            }
+
+            @Override
+            public void onError(String message) {
+                // Non-fatal: the HTTP poller below still detects the payment.
+            }
+        });
+        bleClient.start(token, maxAmount, payAmount);
+    }
+
+    private void stopBleReceipt() {
+        pendingBleToken = null;
+        BleReceiptClient client = bleClient;
+        bleClient = null;
+        if (client != null) client.stop();
+    }
+
+    /** Terminal confirmed the payment over BLE: show success without polling. */
+    private void onBleReceipt(BleReceiptClient.Receipt receipt) {
+        if (receipt == null) return;
+        if (!receipt.isSuccess()) {
+            if (receipt.message != null && !receipt.message.isEmpty()) {
+                tvHint.setText(receipt.message);
+            }
+            return;
+        }
+        if (!waitingForTap || launchingSuccess || isFinishing() || isDestroyed()) return;
+
+        waitingForTap = false;
+        launchingSuccess = true;
+        stopPolling();
+        stopBleReceipt();
+        HceTokenVault.clear();
+
+        double paid = receipt.amount > 0 ? receipt.amount : payAmount;
+        if (receipt.hasBalance) {
+            Store.setWallet(this, Math.round(receipt.balance),
+                    Store.isBlocked(this), Store.getDailyLimit(this));
+        }
+        Store.setSpentToday(this, Store.spentToday(this) + Math.round(paid));
+        Sync.refresh(this, null);
+
+        Intent success = new Intent(this, SuccessActivity.class);
+        success.putExtra("mode", "PAY");
+        success.putExtra("amount", Math.round(paid));
+        success.putExtra("detail",
+                receipt.terminal == null || receipt.terminal.isEmpty()
+                        ? DEMO_MERCHANT : receipt.terminal);
+        startActivity(success);
+        finish();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_BLE_PERMISSIONS) return;
+        boolean granted = grantResults.length > 0;
+        for (int result : grantResults) {
+            if (result != PackageManager.PERMISSION_GRANTED) granted = false;
+        }
+        String token = pendingBleToken;
+        double maxAmount = pendingBleMaxAmount;
+        pendingBleToken = null;
+        if (granted && token != null && waitingForTap) {
+            startBleReceipt(token, maxAmount);
+        }
     }
 
     private void launchSuccess(ApiModels.Transaction txn) {
@@ -474,6 +732,8 @@ public class PayActivity extends AppCompatActivity {
 
     private void resetIdle() {
         stopPolling();
+        cancelPrefetch();
+        stopBleReceipt();
         waitingForTap = false;
         creating = false;
         launchingSuccess = false;
@@ -487,6 +747,7 @@ public class PayActivity extends AppCompatActivity {
         tvTapTitle.setText("Hold your phone on the terminal");
         refreshHceHint();
         refresh();
+        prefetchOfflineToken();
     }
 
     @Override
@@ -502,6 +763,7 @@ public class PayActivity extends AppCompatActivity {
             refreshHceHint();
         }
         refresh();
+        prefetchOfflineToken();
     }
 
     @Override
@@ -517,6 +779,7 @@ public class PayActivity extends AppCompatActivity {
             resetIdle();
         } else {
             HceTokenVault.clear();
+            stopBleReceipt();
         }
     }
 
@@ -539,6 +802,8 @@ public class PayActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         HceTokenVault.clear();
+        cancelPrefetch();
+        stopBleReceipt();
         stopPolling();
         if (pulse != null) pulse.cancel();
         super.onDestroy();

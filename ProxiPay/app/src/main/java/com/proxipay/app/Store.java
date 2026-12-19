@@ -181,6 +181,21 @@ public class Store {
         sp(c).edit().putLong("daily_limit", limit).apply();
     }
 
+    // ---------- NFC payment security ----------
+    /**
+     * When true (the default), an NFC card payment asks for fingerprint / screen
+     * lock first. When false, the payment is sent immediately after the card is
+     * tapped. This only gates the local confirmation prompt: the backend still
+     * enforces the JWT session, card block, daily limit and balance.
+     */
+    public static boolean isSecurityEnabled(Context c) {
+        return sp(c).getBoolean("nfc_security", true);
+    }
+
+    public static void setSecurityEnabled(Context c, boolean enabled) {
+        sp(c).edit().putBoolean("nfc_security", enabled).apply();
+    }
+
     // ---------- history ----------
     private static void addTxn(Context c, String type, String title, String sub, long amount) {
         try {

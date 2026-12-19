@@ -12,15 +12,14 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Keeps the {@code wallet_transactions.provider} CHECK constraint in sync with
- * the {@link com.proxipay.backend.entity.PaymentProvider} enum on existing
+ * Keeps {@code wallet_transactions} enum-backed columns usable on existing
  * databases.
  *
- * <p>Hibernate {@code ddl-auto=update} creates the enum CHECK constraint the
- * first time the table is created, but it does not widen an existing
- * constraint when new enum values are added. Without this, an old local H2 or
- * PostgreSQL database rejects payments that use a newer provider such as
- * {@code GOOPTION_TAG}.</p>
+ * <p>Hibernate {@code ddl-auto=update} creates the enum CHECK constraint and H2
+ * native enum columns the first time the table is created, but it never widens
+ * them when new enum values are added. Without this, an old local database
+ * rejects newer providers (for example {@code GOOPTION_TAG}) or rejects
+ * {@code PENDING}/{@code FAILED} transaction statuses altogether.</p>
  */
 @Component
 public class DatabaseSchemaUpdater implements ApplicationRunner {
@@ -30,6 +29,18 @@ public class DatabaseSchemaUpdater implements ApplicationRunner {
     private static final String PROVIDER_VALUES =
             "('UPI', 'PHONEPE', 'GOOGLE_PAY', 'BHIM_UPI', 'PAYTM', 'TERMINAL_NFC', 'GOOPTION_TAG')";
 
+    /**
+     * H2 stores Java enums as a native {@code enum} column type whose allowed
+     * values are frozen at creation time. Converting to VARCHAR lets new enum
+     * constants through. Column names come from this constant map, never from
+     * user input.
+     */
+    private static final Map<String, String> ENUM_COLUMNS = Map.of(
+            "provider", "VARCHAR(30)",
+            "status", "VARCHAR(20)",
+            "type", "VARCHAR(20)"
+    );
+
     private final JdbcTemplate jdbcTemplate;
 
     public DatabaseSchemaUpdater(JdbcTemplate jdbcTemplate) {
@@ -38,7 +49,7 @@ public class DatabaseSchemaUpdater implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
-        migrateEnumProviderColumn();
+        migrateEnumColumns();
         try {
             List<Map<String, Object>> checks = jdbcTemplate.queryForList(
                     "SELECT tc.constraint_name AS constraint_name, cc.check_clause AS check_clause "
@@ -70,30 +81,32 @@ public class DatabaseSchemaUpdater implements ApplicationRunner {
         }
     }
 
-    /**
-     * H2 2.x stores the Java enum as a native {@code enum} column type, whose
-     * allowed values are frozen when the table is created. Convert that column
-     * to plain {@code VARCHAR(30)} so newly added providers (for example
-     * {@code GOOPTION_TAG}) are accepted without recreating the database.
-     */
-    private void migrateEnumProviderColumn() {
+    private void migrateEnumColumns() {
+        for (Map.Entry<String, String> entry : ENUM_COLUMNS.entrySet()) {
+            migrateEnumColumn(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private void migrateEnumColumn(String column, String sqlType) {
         try {
             List<Map<String, Object>> columns = jdbcTemplate.queryForList(
                     "SELECT data_type FROM information_schema.columns "
                             + "WHERE lower(table_name) = 'wallet_transactions' "
-                            + "  AND lower(column_name) = 'provider'"
+                            + "  AND lower(column_name) = ?",
+                    column
             );
             for (Map<String, Object> row : columns) {
                 String type = String.valueOf(row.get("data_type"));
                 if (!"enum".equalsIgnoreCase(type)) {
                     continue;
                 }
-                log.info("Converting wallet_transactions.provider from enum to VARCHAR(30)");
+                log.info("Converting wallet_transactions.{} from enum to {}", column, sqlType);
                 jdbcTemplate.execute(
-                        "ALTER TABLE wallet_transactions ALTER COLUMN provider SET DATA TYPE VARCHAR(30)");
+                        "ALTER TABLE wallet_transactions ALTER COLUMN " + column
+                                + " SET DATA TYPE " + sqlType);
             }
         } catch (Exception e) {
-            log.warn("Could not convert wallet_transactions.provider column: {}", e.getMessage());
+            log.warn("Could not convert wallet_transactions.{} column: {}", column, e.getMessage());
         }
     }
 

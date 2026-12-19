@@ -20,6 +20,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.materialswitch.MaterialSwitch;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -80,6 +81,8 @@ public class CardsActivity extends AppCompatActivity implements CardsAdapter.Lis
             if (!loading && !actionInFlight) loadCards();
         });
 
+        setupSecurityToggle();
+
         // Show the last cached list immediately; onResume() refreshes from backend.
         cards = Store.getCards(this);
         if (!cards.isEmpty()) {
@@ -95,6 +98,39 @@ public class CardsActivity extends AppCompatActivity implements CardsAdapter.Lis
         // A card is registered externally at a terminal, so always refresh when
         // returning to this screen.
         if (!actionInFlight) loadCards();
+    }
+
+    // ---------- security toggle ----------
+
+    private void setupSecurityToggle() {
+        final MaterialSwitch switchSecurity = findViewById(R.id.switchSecurity);
+        final TextView tvSecurityState = findViewById(R.id.tvSecurityState);
+        final View rowSecurity = findViewById(R.id.rowSecurity);
+        if (switchSecurity == null || tvSecurityState == null) return;
+
+        boolean enabled = Store.isSecurityEnabled(this);
+        switchSecurity.setChecked(enabled);
+        renderSecurityState(tvSecurityState, enabled);
+        switchSecurity.setOnCheckedChangeListener((button, checked) -> {
+            Store.setSecurityEnabled(this, checked);
+            renderSecurityState(tvSecurityState, checked);
+            Toast.makeText(this,
+                    checked
+                            ? "Security on: fingerprint required"
+                            : "Security off: NFC payments are charged immediately",
+                    Toast.LENGTH_SHORT).show();
+        });
+        if (rowSecurity != null) {
+            rowSecurity.setOnClickListener(v -> switchSecurity.toggle());
+        }
+    }
+
+    private void renderSecurityState(TextView view, boolean enabled) {
+        if (view == null) return;
+        view.setText(enabled
+                ? "Fingerprint required before paying"
+                : "Off \u2014 NFC payments are charged immediately");
+        view.setTextColor(getColor(enabled ? R.color.text_secondary : R.color.red));
     }
 
     // ---------- loading ----------
@@ -300,7 +336,7 @@ public class CardsActivity extends AppCompatActivity implements CardsAdapter.Lis
         wrap.addView(input);
 
         final AlertDialog dialog = new MaterialAlertDialogBuilder(this)
-                .setTitle("Rename card")
+                .setTitle("Edit card details")
                 .setView(wrap)
                 .setPositiveButton("Save", null)
                 .setNegativeButton("Cancel", null)
@@ -410,6 +446,8 @@ public class CardsActivity extends AppCompatActivity implements CardsAdapter.Lis
             Toast.makeText(this, "Card not found", Toast.LENGTH_LONG).show();
             loadCards();
         } else {
+            // Re-render so a flipped switch goes back to the saved state.
+            if (cards != null && !cards.isEmpty()) renderCards();
             Toast.makeText(this, prefix + ": " + message, Toast.LENGTH_LONG).show();
         }
     }

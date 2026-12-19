@@ -121,21 +121,28 @@ public class FakeUpiActivity extends AppCompatActivity {
         btnRetry.setVisibility(View.GONE);
         tvStatus.setText("Adding money...");
 
-        final String clientRequestId = getIntent().getStringExtra("txnId") != null 
-                ? getIntent().getStringExtra("txnId") 
-                : "TOPUP-" + System.currentTimeMillis();
-        final String fProvider = provider;
+        final String txnId = getIntent().getStringExtra("txnId");
+        if (txnId == null || txnId.isEmpty()) {
+            onFailed("Missing top-up reference");
+            return;
+        }
         Sync.io(() -> {
             try {
-                ApiModels.AddMoneyRequest request = new ApiModels.AddMoneyRequest();
-                request.amount = amount;
-                request.provider = fProvider;
-                request.clientRequestId = clientRequestId;
-                Response<ApiModels.TopUpResponse> response =
-                        Api.service(this).addMoney(request).execute();
+                // Confirm the PENDING top-up created by AddMoneyActivity.
+                // Calling /api/wallet/add-money with the same txnId would be
+                // treated as a duplicate and would NOT credit the wallet.
+                ApiModels.TopUpConfirmRequest request = new ApiModels.TopUpConfirmRequest();
+                request.txnId = txnId;
+                request.status = "SUCCESS";
+                Response<ApiModels.TopUpConfirmResponse> response =
+                        Api.service(this).topUpConfirm(request).execute();
 
                 if (response.isSuccessful() && response.body() != null) {
-                    Store.setBalance(this, Math.round(response.body().balance));
+                    ApiModels.TopUpConfirmResponse body = response.body();
+                    Store.setWallet(this, Math.round(body.balance),
+                            Store.isBlocked(this), Store.getDailyLimit(this));
+                    // Refresh history/controls so Home shows the new entry.
+                    Sync.refresh(this, null);
                     Api.onMain(this::onTopUpSuccess);
                 } else {
                     final String message = Sync.parseError(response);
