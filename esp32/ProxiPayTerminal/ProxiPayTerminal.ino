@@ -80,6 +80,19 @@
 #include <U8g2lib.h>
 #include <ArduinoJson.h>
 
+// BLE payment link (token in, receipt out). Set to 0 to save flash space.
+// If the build overflows, select Tools -> Partition Scheme -> "Huge APP".
+#ifndef USE_BLE
+#define USE_BLE 0
+#endif
+
+#if USE_BLE
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLE2902.h>
+#endif
+
 // ======================= EDIT THESE 5 VALUES =======================
 // Primary network (the PC and phone hotspot). ESP32 needs a 2.4 GHz SSID.
 #define WIFI_SSID     "DESKTOP-C5UM7L5 1122"
@@ -134,11 +147,20 @@ unsigned long lastTokenPollAt = 0;
 unsigned long suppressIdleDisplayUntil = 0;
 bool tokenWaitShown = false;
 
-// Optional BLE link disabled to reduce flash text section size
-#ifndef USE_BLE
-#define USE_BLE 0
-#endif
+// Echoed back in the BLE receipt so the phone can reject stale notifications.
 String bleClientNonce = "";
+
+#if USE_BLE
+BLEServer *bleServer = nullptr;
+BLECharacteristic *bleReceiptChar = nullptr;
+volatile bool bleDeviceConnected = false;
+volatile bool bleTokenPending = false;
+String blePendingToken = "";
+double blePendingAmount = 0.0;
+#define BLE_SERVICE_UUID "a1b2c3d4-0001-4a5b-8c9d-000000000001"
+#define BLE_TOKEN_UUID   "a1b2c3d4-0002-4a5b-8c9d-000000000001"
+#define BLE_RECEIPT_UUID "a1b2c3d4-0003-4a5b-8c9d-000000000001"
+#endif
 
 // Backend discovery: first try the configured URLs, then (if the PC IP
 // changed) scan the local /24 subnet on TCP port 8081 for /api/health.
@@ -1665,10 +1687,100 @@ void readGooptionTag(const String &uidHex) {
 //  BLE phone link: the phone writes its armed token, the terminal sends
 //  the payment receipt back as a notification.
 // =====================================================================
-// BLE callbacks disabled to fit standard ESP32 flash partition
+#if USE_BLE
+
+class BleServerCallbacks : public BLEServerCallbacks {
+  void onConnect(BLEServer *server) override {
+    bleDeviceConnected = true;
+    Serial.println("BLE: phone connected");
+  }
+  void onDisconnect(BLEServer *server) override {
+    bleDeviceConnected = false;
+    Serial.println("BLE: phone disconnected, advertising again");
+    BLEDevice::startAdvertising();
+  }
+};
+
+class BleTokenCallbacks : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic *characteristic) override {
+    String value = characteristic->getValue().c_str();
+    value.trim();
+    if (value.length() == 0) return;
+    JsonDocument doc;
+    if (deserializeJson(doc, value)) return;
+    const char *tok = doc["token"] | "";
+    double maxAmount = doc["maxAmount"] | 0.0;
+    // Amount the customer entered; the backend still enforces the cap.
+    double amount = doc["amount"] | maxAmount;
+    const char *nonce = doc["nonce"] | "";
+    if (strlen(tok) < 20 || maxAmount < 1.0 || maxAmount > 10000.0) return;
+    if (amount < 1.0) amount = maxAmount;
+    if (amount > maxAmount) amount = maxAmount;
+    blePendingToken = String(tok);
+    blePendingAmount = amount;
+    bleClientNonce = String(nonce);
+    bleTokenPending = true;
+    Serial.print("BLE token received, amount Rs.");
+    Serial.println(blePendingAmount, 2);
+  }
+};
 
 void bleNotifyReceipt(const String &json) {
-  // BLE disabled
+  if (!bleDeviceConnected || bleReceiptChar == nullptr) return;
+  bleReceiptChar->setValue(json.c_str());
+  bleReceiptChar->notify();
+  Serial.print("BLE receipt: ");
+  Serial.println(json);
+}
+
+void setupBle() {
+  BLEDevice::init("ProxiPay-Terminal");
+  BLEDevice::setMTU(247);
+  bleServer = BLEDevice::createServer();
+  bleServer->setCallbacks(new BleServerCallbacks());
+
+  BLEService *service = bleServer->createService(BLE_SERVICE_UUID);
+
+  BLECharacteristic *tokenChar = service->createCharacteristic(
+      BLE_TOKEN_UUID,
+      BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR);
+  tokenChar->setCallbacks(new BleTokenCallbacks());
+
+  bleReceiptChar = service->createCharacteristic(
+      BLE_RECEIPT_UUID,
+      BLECharacteristic::PROPERTY_NOTIFY | BLECharacteristic::PROPERTY_READ);
+  bleReceiptChar->addDescriptor(new BLE2902());
+
+  service->start();
+
+  BLEAdvertising *advertising = BLEDevice::getAdvertising();
+  advertising->addServiceUUID(BLE_SERVICE_UUID);
+  advertising->setScanResponse(true);
+  advertising->setMinPreferred(0x06);
+  advertising->setMaxPreferred(0x12);
+  BLEDevice::startAdvertising();
+  Serial.println("BLE: advertising as ProxiPay-Terminal");
+}
+
+// Called from loop(): the BLE callback only queues the token so the blocking
+// HTTP payment never runs inside the BLE task.
+void pollBleToken() {
+  if (!bleTokenPending || paymentInProgress) return;
+  bleTokenPending = false;
+  customerToken = blePendingToken;
+  saleAmount = blePendingAmount;
+  amountFromToken = true;
+  customerTokenExpiresAt = millis() + 30000UL;
+  paymentReference = newPaymentReference();
+  tokenWaitShown = true;
+  showDisplayMessage("BLE TOKEN\nRs." + String(saleAmount, 2) + "\nProcessing...");
+  processPayment("");
+}
+
+#else
+
+void bleNotifyReceipt(const String &json) {
+  // BLE disabled: the phone falls back to HTTP polling.
 }
 
 void setupBle() {
@@ -1676,6 +1788,8 @@ void setupBle() {
 
 void pollBleToken() {
 }
+
+#endif
 
 // =====================================================================
 //  Arduino setup / loop
