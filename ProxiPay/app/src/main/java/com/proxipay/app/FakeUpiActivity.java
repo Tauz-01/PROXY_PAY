@@ -121,9 +121,7 @@ public class FakeUpiActivity extends AppCompatActivity {
         btnRetry.setVisibility(View.GONE);
         tvStatus.setText("Adding money...");
 
-        final String clientRequestId = getIntent().getStringExtra("txnId") != null 
-                ? getIntent().getStringExtra("txnId") 
-                : "TOPUP-" + System.currentTimeMillis();
+        final String clientRequestId = "TOPUP-" + System.currentTimeMillis();
         final String fProvider = provider;
         Sync.io(() -> {
             try {
