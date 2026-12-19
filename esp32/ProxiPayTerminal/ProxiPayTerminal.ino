@@ -1172,7 +1172,54 @@ bool initReader() {
 //    {"merchant":"Gooption Cafe","amount":50.00,"tagId":"GOOPTION-001"}
 // =====================================================================
 
-// READ page -> 16 data bytes + 2 CRC (CRC verified when present).
+// ---- Method 1: Stored-Value Offline Memory Balance (Page 8) ----
+const uint8_t BALANCE_PAGE = 8;
+const uint32_t SECRET_MASK = 0xA5B4C3D2;
+
+int32_t readOfflineCardBalance() {
+  uint8_t pageData[16];
+  if (!readPages(BALANCE_PAGE, pageData)) {
+    return -1;
+  }
+  uint32_t rawMasked = ((uint32_t)pageData[0] << 24) |
+                      ((uint32_t)pageData[1] << 16) |
+                      ((uint32_t)pageData[2] << 8)  |
+                       (uint32_t)pageData[3];
+  return (int32_t)(rawMasked ^ SECRET_MASK);
+}
+
+bool writeOfflineCardBalance(int32_t newBalance) {
+  uint32_t masked = (uint32_t)newBalance ^ SECRET_MASK;
+  uint8_t bytes[4];
+  bytes[0] = (uint8_t)(masked >> 24);
+  bytes[1] = (uint8_t)(masked >> 16);
+  bytes[2] = (uint8_t)(masked >> 8);
+  bytes[3] = (uint8_t)(masked & 0xFF);
+  return writePage(BALANCE_PAGE, bytes);
+}
+
+bool processOfflineStoredValuePayment(const String &uidHex) {
+  int32_t currentBal = readOfflineCardBalance();
+  if (currentBal < 0) return false; // Not a stored-value formatted tag
+
+  int32_t fare = (int32_t)saleAmount;
+  if (currentBal < fare) {
+    Serial.println("❌ OFFLINE PAYMENT DECLINED: Low Card Balance!");
+    showDisplayMessage("LOW BALANCE\nCard: Rs." + String(currentBal) + "\nFare: Rs." + String(fare));
+    return true;
+  }
+
+  int32_t newBal = currentBal - fare;
+  if (writeOfflineCardBalance(newBal)) {
+    Serial.print("⚡ METHOD 1 OFFLINE TAP OK! Old: ");
+    Serial.print(currentBal);
+    Serial.print(" | New: ");
+    Serial.println(newBal);
+    showDisplayMessage("OFFLINE TAP OK\nPaid: Rs." + String(fare) + "\nBal: Rs." + String(newBal));
+    return true;
+  }
+  return false;
+}
 bool readPages(uint8_t startPage, uint8_t *out16) {
   uint8_t cmd[4] = {UL_READ, startPage, 0, 0};
   crcA(cmd, 2, &cmd[2]);
@@ -1712,12 +1759,16 @@ void loop() {
   } else if (registrationToken.length() > 0) {
     registerCard(uidHex);
   } else if (customerToken.length() > 0) {
-    // Phone confirmed with fingerprint: pay with the token, whichever card or
-    // phone is tapped. The backend also looks up nfcUid to show the card label.
+    // Phone confirmed with fingerprint: pay with the token
     processPayment(uidHex);
   } else {
-    // Registered physical card / NFC tag tap (direct card payment)
-    processPayment(uidHex);
+    // ⚡ METHOD 1: Try Stored-Value Offline Card Balance First (~20ms ultra-fast tap)
+    if (isType2Tag && processOfflineStoredValuePayment(uidHex)) {
+      // Handled 100% offline directly on card memory!
+    } else {
+      // Fallback to online registered physical card lookup via Spring Boot backend
+      processPayment(uidHex);
+    }
   }
 
   // Halt the card so the same tap is not processed twice while it stays on
