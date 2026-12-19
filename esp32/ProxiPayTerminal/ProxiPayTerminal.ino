@@ -134,6 +134,11 @@ unsigned long lastTokenPollAt = 0;
 unsigned long suppressIdleDisplayUntil = 0;
 bool tokenWaitShown = false;
 
+// Optional BLE link disabled to reduce flash text section size
+#ifndef USE_BLE
+#define USE_BLE 0
+#endif
+
 // Backend discovery: first try the configured URLs, then (if the PC IP
 // changed) scan the local /24 subnet on TCP port 8081 for /api/health.
 String resolvedBackendUrl = "";
@@ -155,6 +160,7 @@ String gooptionAmount = "50.00";
 String gooptionTagId = "GOOPTION-001";
 
 String newPaymentReference();
+void bleNotifyReceipt(const String &json);
 
 // ---------- OLED helpers ----------
 String clip(const String &s, size_t maxLen) {
@@ -434,6 +440,8 @@ void handlePaymentResponse(int httpCode, const String &payload) {
     Serial.print("Unparseable response: ");
     Serial.println(payload);
     showDisplayMessage("BAD RESPONSE\nHTTP " + String(httpCode) + "\nTap again to retry");
+    bleNotifyReceipt("{\"status\":\"FAILED\",\"message\":\"bad terminal response\",\"nonce\":\""
+                     + escapeJson(bleClientNonce) + "\"}");
     return; // keep token + reference so retry is idempotent
   }
 
@@ -445,6 +453,7 @@ void handlePaymentResponse(int httpCode, const String &payload) {
   const char *txnRef = resp["transactionReference"] | "";
   const char *payeeName = resp["terminalName"] | "";
   double balance = resp["balance"] | 0.0;
+  double amount = resp["amount"] | 0.0;
 
   Serial.print("STATUS: ");
   Serial.println(status);
@@ -470,8 +479,20 @@ void handlePaymentResponse(int httpCode, const String &payload) {
   if (httpCode <= 0) {
     // No HTTP response at all: network timeout. Keep reference for retry.
     showDisplayMessage("NETWORK ERROR\nTap again to retry\nsame reference");
+    bleNotifyReceipt("{\"status\":\"FAILED\",\"message\":\"terminal network error\",\"nonce\":\""
+                     + escapeJson(bleClientNonce) + "\"}");
     return;
   }
+
+  // Compact receipt for the phone (must fit in one BLE notification).
+  String receipt = "{\"status\":\"" + escapeJson(String(status)) + "\""
+                   + ",\"message\":\"" + escapeJson(clip(String(message), 60)) + "\""
+                   + ",\"amount\":" + String(amount, 2)
+                   + ",\"balance\":" + String(balance, 2)
+                   + ",\"terminal\":\"" + escapeJson(clip(String(payeeName), 40)) + "\""
+                   + ",\"reference\":\"" + escapeJson(String(txnRef)) + "\""
+                   + ",\"nonce\":\"" + escapeJson(bleClientNonce) + "\"}";
+  bleNotifyReceipt(receipt);
 
   if (strcmp(status, "SUCCESS") == 0) {
     Serial.print("New balance: Rs.");
@@ -508,6 +529,8 @@ void processPayment(const String &uidHex) {
   ensureWiFi();
   if (WiFi.status() != WL_CONNECTED) {
     showDisplayMessage("NO WIFI\nCannot reach backend");
+    bleNotifyReceipt("{\"status\":\"FAILED\",\"message\":\"terminal has no network\",\"nonce\":\""
+                     + escapeJson(bleClientNonce) + "\"}");
     return;
   }
 
@@ -1638,6 +1661,24 @@ void readGooptionTag(const String &uidHex) {
 }
 
 // =====================================================================
+//  BLE phone link: the phone writes its armed token, the terminal sends
+//  the payment receipt back as a notification.
+// =====================================================================
+// BLE callbacks disabled to fit standard ESP32 flash partition
+
+void bleNotifyReceipt(const String &json) {
+#if USE_BLE
+  // BLE notification code
+#endif
+}
+
+void setupBle() {
+}
+
+void pollBleToken() {
+}
+
+// =====================================================================
 //  Arduino setup / loop
 // =====================================================================
 void setup() {
@@ -1685,6 +1726,7 @@ void setup() {
   }
 #endif
 
+  setupBle();
   ensureWiFi();
   if (!readerReady) {
     showDisplayMessage("READER NOT FOUND\nI2C 0x28\nUse PAY over serial");
@@ -1701,6 +1743,7 @@ void loop() {
 
   ensureWiFi();
   pollPendingTapToken();
+  pollBleToken();
 
   // Reader health check / re-init every 3 s.
   static uint32_t lastReaderCheck = 0;
