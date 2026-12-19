@@ -3,6 +3,8 @@ package com.proxipay.app;
 import android.animation.ValueAnimator;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -22,6 +24,20 @@ public class HomeActivity extends AppCompatActivity {
     private RecyclerView rvRecent;
     private float shownBalance = -1f;
     private boolean syncErrorShown = false;
+
+    private Handler livePollHandler = new Handler(Looper.getMainLooper());
+    private Runnable livePollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            Sync.refresh(HomeActivity.this, (online, error) -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (online) {
+                    refresh();
+                }
+            });
+            livePollHandler.postDelayed(this, 1500); // Live poll every 1.5 seconds
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -62,16 +78,13 @@ public class HomeActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         refresh();
-        Sync.refresh(this, (online, error) -> {
-            if (isFinishing() || isDestroyed()) return;
-            if (online) {
-                syncErrorShown = false;
-                refresh();
-            } else if (!syncErrorShown) {
-                syncErrorShown = true;
-                Toast.makeText(this, "Offline: " + error, Toast.LENGTH_LONG).show();
-            }
-        });
+        livePollHandler.post(livePollRunnable);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        livePollHandler.removeCallbacks(livePollRunnable);
     }
 
     private void refresh() {

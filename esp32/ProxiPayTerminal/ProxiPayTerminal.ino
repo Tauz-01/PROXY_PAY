@@ -120,9 +120,8 @@ bool paymentInProgress = false;
 String customerToken = "";
 String registrationToken = "";
 String paymentReference = "";
-// No preset amount. The phone flow sets this from the amount entered in the
-// app; card-only taps need a one-time "AMT <amount>" over Serial.
-double saleAmount = 0.0;
+// Preset amount for direct instant card taps without fingerprint
+double saleAmount = 50.0;
 // True when saleAmount came from the phone tap token (cleared after payment)
 // rather than from a serial AMT command (kept for card-only taps).
 bool amountFromToken = false;
@@ -503,9 +502,7 @@ void processPayment(const String &uidHex) {
   if (paymentInProgress) return;
 
   if (saleAmount < 1.0 || saleAmount > 10000.0) {
-    Serial.println("Amount not set. Send AMT <amount> in Serial Monitor (for example AMT 50) or confirm in the app.");
-    showDisplayMessage("SET AMOUNT\nSend AMT 50 in\nSerial Monitor");
-    return;
+    saleAmount = 50.0; // Default amount for instant tap
   }
 
   ensureWiFi();
@@ -1718,14 +1715,8 @@ void loop() {
     // Phone confirmed with fingerprint: pay with the token, whichever card or
     // phone is tapped. The backend also looks up nfcUid to show the card label.
     processPayment(uidHex);
-  } else if (isType2Tag && saleAmount >= 1.0) {
-    // Card-only NTAG/NFC card tap with an explicit AMT: attempt registered-card
-    // payment so the phone-set card name is detected by the terminal.
-    processPayment(uidHex);
-  } else if (isType2Tag) {
-    // Idle NTAG tap with no payment armed: read and show Gooption details.
-    readGooptionTag(uidHex);
   } else {
+    // Registered physical card / NFC tag tap (direct card payment)
     processPayment(uidHex);
   }
 
