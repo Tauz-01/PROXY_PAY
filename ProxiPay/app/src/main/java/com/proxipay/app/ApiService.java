@@ -32,6 +32,12 @@ public interface ApiService {
     @GET("api/wallet/controls")
     Call<ApiModels.CardControlsResponse> controls();
 
+    @POST("api/topup/create")
+    Call<ApiModels.TopUpCreateResponse> topUpCreate(@Body ApiModels.TopUpCreateRequest body);
+
+    @POST("api/topup/confirm")
+    Call<ApiModels.TopUpConfirmResponse> topUpConfirm(@Body ApiModels.TopUpConfirmRequest body);
+
     @PUT("api/wallet/controls")
     Call<ApiModels.CardControlsResponse> updateControls(@Body ApiModels.CardControlsRequest body);
 

@@ -32,6 +32,10 @@ public enum PaymentProvider {
         return this != TERMINAL_NFC && this != GOOPTION_TAG;
     }
 
+    public static PaymentProvider fromApiValue(String value) {
+        return fromJson(value);
+    }
+
     @com.fasterxml.jackson.annotation.JsonCreator
     public static PaymentProvider fromJson(String value) {
         if (value == null) {

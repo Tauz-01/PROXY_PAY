@@ -95,6 +95,34 @@ public final class ApiModels {
         public double remainingToday;
     }
 
+    public static class TopUpCreateRequest {
+        public double amount;
+        public String provider;
+    }
+
+    public static class TopUpCreateResponse {
+        public String txnId;
+        public double amount;
+        public String status;
+        public String receiverUpiId;
+        public String receiverName;
+        public String upiUrl;
+    }
+
+    public static class TopUpConfirmRequest {
+        public String txnId;
+        public String status;
+    }
+
+    public static class TopUpConfirmResponse {
+        public String status;
+        public String message;
+        public String txnId;
+        public double amount;
+        public double balance;
+        public boolean duplicate;
+    }
+
     public static class CreateTapTokenRequest {
         public double maxAmount;
         public Integer ttlSeconds;

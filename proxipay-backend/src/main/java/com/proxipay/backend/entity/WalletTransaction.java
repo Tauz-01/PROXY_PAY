@@ -169,6 +169,14 @@ public class WalletTransaction {
         return status;
     }
 
+    public void setStatus(TransactionStatus status) {
+        this.status = status;
+    }
+
+    public void setBalanceAfter(BigDecimal balanceAfter) {
+        this.balanceAfter = balanceAfter;
+    }
+
     public String getReferenceId() {
         return referenceId;
     }
