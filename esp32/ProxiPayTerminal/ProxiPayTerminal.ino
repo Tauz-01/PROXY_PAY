@@ -138,6 +138,7 @@ bool tokenWaitShown = false;
 #ifndef USE_BLE
 #define USE_BLE 0
 #endif
+String bleClientNonce = "";
 
 // Backend discovery: first try the configured URLs, then (if the PC IP
 // changed) scan the local /24 subnet on TCP port 8081 for /api/health.
@@ -1667,9 +1668,7 @@ void readGooptionTag(const String &uidHex) {
 // BLE callbacks disabled to fit standard ESP32 flash partition
 
 void bleNotifyReceipt(const String &json) {
-#if USE_BLE
-  // BLE notification code
-#endif
+  // BLE disabled
 }
 
 void setupBle() {
