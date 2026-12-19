@@ -82,14 +82,15 @@
 
 // ======================= EDIT THESE 5 VALUES =======================
 // Primary network (the PC and phone hotspot). ESP32 needs a 2.4 GHz SSID.
-#define WIFI_SSID     "Taus 143"
-#define WIFI_PASS     "123456789"
-#define BACKEND_URL   "http://10.102.67.187:8081"  // PC LAN IP + port, no trailing slash
+#define WIFI_SSID     "DESKTOP-C5UM7L5 1122"
+#define WIFI_PASS     "0H2}9d25"
+#define BACKEND_URL   "http://192.168.137.1:8081"  // PC LAN IP + port, no trailing slash
 #define TERMINAL_ID   "TML-41C5D4C5C22B"
 #define TERMINAL_KEY  "JJ232gdgapsQYftWjLg2VBVrOvS--QoptLKf0h6bJTE"
 // Fallback 2.4 GHz router used previously (tried automatically if primary fails).
-
-#define BACKEND_URL_2 "http://192.168.1.7:8081"
+#define WIFI_SSID_2   "DESKTOP-C5UM7L5 1122"
+#define WIFI_PASS_2   "0H2}9d25"
+#define BACKEND_URL_2 "http://192.168.137.1:8081"
 // ===================================================================
 
 // Set to 1 after connecting a DFPlayer Mini (track 0001.mp3 = success announcement).
@@ -189,6 +190,18 @@ void showDisplayMessage(const String &message) {
 }
 
 // ---------- Wi-Fi ----------
+// Plain-language reason for a failed join, so the serial log distinguishes
+// "hotspot is 5 GHz / out of range" from "wrong password".
+const char *wifiStatusHint(wl_status_t status) {
+  switch (status) {
+    case WL_NO_SSID_AVAIL:   return " (SSID not found - ESP32 sees 2.4 GHz only)";
+    case WL_CONNECT_FAILED:  return " (wrong password or WPA3-only network)";
+    case WL_CONNECTION_LOST: return " (connection lost - weak signal)";
+    case WL_DISCONNECTED:    return " (disconnected - hotspot off or out of range)";
+    default:                return "";
+  }
+}
+
 bool connectWiFi(const char *ssid, const char *pass, uint32_t timeoutMs) {
   Serial.print("Connecting to Wi-Fi ");
   Serial.println(ssid);
@@ -201,6 +214,11 @@ bool connectWiFi(const char *ssid, const char *pass, uint32_t timeoutMs) {
     Serial.print(".");
   }
   Serial.println();
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.print("  join failed: status=");
+    Serial.print((int)WiFi.status());
+    Serial.println(wifiStatusHint(WiFi.status()));
+  }
   return WiFi.status() == WL_CONNECTED;
 }
 

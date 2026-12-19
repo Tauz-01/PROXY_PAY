@@ -127,6 +127,10 @@ public class NfcCardService {
                 // Do not reveal which account owns the card.
                 throw new ConflictException("This NFC card is already registered");
             }
+            if (request.label() != null && !request.label().isBlank()) {
+                card.setLabel(normalizeLabel(request.label()));
+                card = nfcCardRepository.saveAndFlush(card);
+            }
             authorization.markUsed();
             return toResponse(card, true);
         }

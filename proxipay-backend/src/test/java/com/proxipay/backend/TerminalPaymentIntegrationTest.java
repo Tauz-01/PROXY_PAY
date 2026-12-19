@@ -315,10 +315,12 @@ class TerminalPaymentIntegrationTest {
                 .path("token").asText();
         JsonNode again = terminalPost("/api/terminal/cards", gateId, gateKey, Map.of(
                 "customerToken", secondToken,
-                "nfcUid", "a1b2c3d4"
+                "nfcUid", "a1b2c3d4",
+                "label", "Updated Gate Card Label"
         ), 200);
         assertThat(again.path("alreadyRegistered").asBoolean()).isTrue();
         assertThat(again.path("id").asText()).isEqualTo(cardId);
+        assertThat(again.path("label").asText()).isEqualTo("Updated Gate Card Label");
 
         // Another customer cannot claim an already-registered UID.
         String otherRegToken = createTapToken(otherToken, "500.00", gateId)
