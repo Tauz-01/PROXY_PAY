@@ -81,6 +81,47 @@ public class NfcCardService {
     }
 
     /**
+     * Moves a card to the authenticated account after the customer explicitly
+     * confirms it in the app. Used when a card is still linked to an old
+     * account (for example after changing phone number or reinstalling).
+     *
+     * <p>The customer proves possession by reading the card with the phone, and
+     * the previous owner stops being able to use it immediately. Callers must
+     * show a clear confirmation before invoking this, because it overrides the
+     * one-account-per-card rule that {@link #linkFromPhone} enforces.</p>
+     */
+    @Transactional
+    public NfcCardResponse claimFromPhone(UUID userId, LinkNfcCardRequest request) {
+        String uid;
+        try {
+            uid = NfcUid.normalizeRequired(request.uid());
+        } catch (IllegalArgumentException ex) {
+            throw new BadRequestException(ex.getMessage());
+        }
+
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User account not found"));
+
+        NfcCard card = nfcCardRepository.findByCardUidForUpdate(uid)
+                .orElse(null);
+        if (card == null) {
+            card = nfcCardRepository.saveAndFlush(
+                    new NfcCard(user, uid, normalizeLabel(request.label())));
+            return toResponse(card, false);
+        }
+
+        boolean moved = !card.getOwner().getId().equals(userId);
+        if (moved) {
+            card.setOwner(user);
+        }
+        if (request.label() != null && !request.label().isBlank()) {
+            card.setLabel(normalizeLabel(request.label()));
+        }
+        card = nfcCardRepository.saveAndFlush(card);
+        return toResponse(card, !moved);
+    }
+
+    /**
      * Registers a card only when the customer presented a valid single-use tap
      * token and the request came from an authenticated terminal. The UID is
      * stored as an opaque uppercase hex string; the reader model is irrelevant.

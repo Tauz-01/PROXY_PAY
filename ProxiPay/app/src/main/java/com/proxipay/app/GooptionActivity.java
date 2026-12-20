@@ -38,6 +38,7 @@ import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
 
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
 import org.json.JSONObject;
 
@@ -190,17 +191,11 @@ public class GooptionActivity extends AppCompatActivity {
                     | NfcAdapter.FLAG_READER_NFC_B
                     | NfcAdapter.FLAG_READER_NFC_F
                     | NfcAdapter.FLAG_READER_NFC_V
-                    | NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
-                    // The platform would otherwise read and parse NDEF before
-                    // handing us the tag; we read it ourselves in
-                    // GooptionTagParser, so skipping that check saves the
-                    // first-read delay.
-                    | NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK;
-            Bundle extras = new Bundle();
-            // Default is 125 ms; a shorter presence check re-detects the tag
-            // faster on repeated taps.
-            extras.putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 100);
-            nfcAdapter.enableReaderMode(this, this::onTagDiscovered, flags, extras);
+                    | NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS;
+            // Let the platform do the NDEF check: it populates the cached NDEF
+            // message, so the parser can read details without a second
+            // connect/read round trip. Skipping it made some tags unreadable.
+            nfcAdapter.enableReaderMode(this, this::onTagDiscovered, flags, null);
         } catch (Exception ignored) {
         }
     }
@@ -437,6 +432,8 @@ public class GooptionActivity extends AppCompatActivity {
         intent.putExtra(NfcPaymentActivity.EXTRA_AMOUNT, data.amount == null ? 0.0 : data.amount);
         intent.putExtra(NfcPaymentActivity.EXTRA_TAG_ID, data.tagId);
         intent.putExtra(NfcPaymentActivity.EXTRA_CARD_UID, data.uid);
+        intent.putExtra(NfcPaymentActivity.EXTRA_REQUIRE_AUTH,
+                Store.isSecurityEnabled(this));
         nfcPaymentLauncher.launch(intent);
     }
 
@@ -594,23 +591,66 @@ public class GooptionActivity extends AppCompatActivity {
                         Sync.refresh(app, null);
                     });
                 } else {
+                    final int code = response.code();
                     final String message = Sync.httpError(response);
-                    Api.onMain(() -> onLinkFailed(message));
+                    Api.onMain(() -> onLinkFailed(code, message, uid, label));
                 }
             } catch (Exception e) {
                 final String message = Sync.friendly(e, app);
-                Api.onMain(() -> onLinkFailed(message));
+                Api.onMain(() -> onLinkFailed(0, message, uid, label));
             }
         });
     }
 
-    private void onLinkFailed(String message) {
+    private void onLinkFailed(int code, String message, String uid, String label) {
         linkingCard = false;
         if (isFinishing() || isDestroyed()) return;
         updatePayButton();
+        if (code == 409) {
+            // The UID is already bound to another account. Offer an explicit move.
+            new MaterialAlertDialogBuilder(this)
+                    .setTitle("Card linked to another account")
+                    .setMessage("This card/tag is already registered to a different ProxiPay account.\n\n"
+                            + "Move it to this account? The other account will stop being able to use it.")
+                    .setPositiveButton("Move to this account", (d, w) -> claimCard(uid, label))
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return;
+        }
         tvStatus.setText("Could not save card: " + message);
         tvStatus.setTextColor(0xFFFFC857);
         Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+    }
+
+    /** Moves the scanned card to this account after the user confirmed it. */
+    private void claimCard(String uid, String label) {
+        if (linkingCard) return;
+        linkingCard = true;
+        updatePayButton();
+        final Context app = getApplicationContext();
+        Sync.io(() -> {
+            try {
+                Response<ApiModels.RegisteredCard> response =
+                        Api.service(app).claimCard(new ApiModels.LinkCardRequest(uid, label)).execute();
+                if (response.isSuccessful() && response.body() != null) {
+                    Api.onMain(() -> {
+                        linkingCard = false;
+                        if (isFinishing() || isDestroyed()) return;
+                        updatePayButton();
+                        tvStatus.setText("Card moved to this account \u2014 it now pays from this wallet.");
+                        tvStatus.setTextColor(getColor(R.color.green));
+                        Toast.makeText(this, "Card moved to this account", Toast.LENGTH_SHORT).show();
+                        Sync.refresh(app, null);
+                    });
+                } else {
+                    final String message = Sync.httpError(response);
+                    Api.onMain(() -> onLinkFailed(0, message, uid, label));
+                }
+            } catch (Exception e) {
+                final String message = Sync.friendly(e, app);
+                Api.onMain(() -> onLinkFailed(0, message, uid, label));
+            }
+        });
     }
 
     private void confirmAndPay() {
@@ -643,14 +683,21 @@ public class GooptionActivity extends AppCompatActivity {
             return;
         }
 
-        final int auth = BiometricManager.Authenticators.BIOMETRIC_WEAK
+        int auth = BiometricManager.Authenticators.BIOMETRIC_WEAK
                 | BiometricManager.Authenticators.DEVICE_CREDENTIAL;
         BiometricManager bm = BiometricManager.from(this);
         if (bm.canAuthenticate(auth) != BiometricManager.BIOMETRIC_SUCCESS) {
-            Toast.makeText(this, "No fingerprint or screen lock set. Demo mode: skipping.",
-                    Toast.LENGTH_LONG).show();
-            executePay(merchant, amount);
-            return;
+            // Fall back to the device PIN/pattern, but never skip the check
+            // silently: Security is on, so the payment must be authenticated.
+            if (bm.canAuthenticate(BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                    == BiometricManager.BIOMETRIC_SUCCESS) {
+                auth = BiometricManager.Authenticators.DEVICE_CREDENTIAL;
+            } else {
+                Toast.makeText(this,
+                        "Set up a fingerprint or screen lock to pay.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
         }
 
         BiometricPrompt prompt = new BiometricPrompt(this, ContextCompat.getMainExecutor(this),

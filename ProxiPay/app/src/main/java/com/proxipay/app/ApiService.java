@@ -56,6 +56,10 @@ public interface ApiService {
     @POST("api/cards/link")
     Call<ApiModels.RegisteredCard> linkCard(@Body ApiModels.LinkCardRequest body);
 
+    /** Move a card linked to another account to the signed-in customer (confirmed by the user). */
+    @POST("api/cards/claim")
+    Call<ApiModels.RegisteredCard> claimCard(@Body ApiModels.LinkCardRequest body);
+
     /** Enable/disable or rename one of the customer's registered cards. */
     @PATCH("api/cards/{cardId}")
     Call<ApiModels.RegisteredCard> updateCard(@Path("cardId") String cardId,

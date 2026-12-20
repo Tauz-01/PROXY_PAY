@@ -93,30 +93,40 @@ public final class GooptionTagParser {
         if (tag != null) {
             Ndef ndef = Ndef.get(tag);
             if (ndef != null) {
-                for (int attempt = 0; attempt < 2 && candidates.isEmpty(); attempt++) {
-                    try {
-                        ndef.connect();
-                        NdefMessage message = ndef.getNdefMessage();
-                        if (message != null) {
-                            for (NdefRecord record : message.getRecords()) {
-                                String text = recordToText(record);
-                                if (text != null && !text.trim().isEmpty()) {
-                                    candidates.add(text.trim());
-                                }
-                            }
-                        }
-                    } catch (Exception ignored) {
-                        // Unformatted, locked or unreadable tag: fall back to UID only.
-                    } finally {
+                // The platform already read the NDEF message during tag
+                // discovery; use it directly to avoid a second connection.
+                NdefMessage cached = ndef.getCachedNdefMessage();
+                if (cached != null) {
+                    collectRecords(cached, candidates);
+                } else {
+                    for (int attempt = 0; attempt < 2 && candidates.isEmpty(); attempt++) {
                         try {
-                            ndef.close();
+                            ndef.connect();
+                            NdefMessage message = ndef.getNdefMessage();
+                            collectRecords(message, candidates);
                         } catch (Exception ignored) {
+                            // Unformatted, locked or unreadable tag: fall back to UID only.
+                        } finally {
+                            try {
+                                ndef.close();
+                            } catch (Exception ignored) {
+                            }
                         }
                     }
                 }
             }
         }
         return parseCandidates(candidates, uid, techs);
+    }
+
+    private static void collectRecords(NdefMessage message, List<String> candidates) {
+        if (message == null) return;
+        for (NdefRecord record : message.getRecords()) {
+            String text = recordToText(record);
+            if (text != null && !text.trim().isEmpty()) {
+                candidates.add(text.trim());
+            }
+        }
     }
 
     private static String describeTechs(Tag tag) {

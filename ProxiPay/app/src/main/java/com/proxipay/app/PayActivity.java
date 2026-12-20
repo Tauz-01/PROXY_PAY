@@ -113,11 +113,15 @@ public class PayActivity extends AppCompatActivity {
     private final AtomicBoolean pollStop = new AtomicBoolean(true);
     private ScheduledExecutorService poller;
 
-    // BLE link to the terminal: token out, receipt back. Optional, polling is
-    // the fallback when Bluetooth is off or unsupported.
+    // BLE link to the terminal: token out, receipt/approval in. Optional,
+    // polling is the fallback when Bluetooth is off or unsupported.
     private BleReceiptClient bleClient;
-    private String pendingBleToken;
-    private double pendingBleMaxAmount;
+    private boolean blePermissionAsked;
+    private String approvalRequestId;
+    private String approvalUid;
+    private double approvalAmount;
+    private boolean approvalInProgress;
+    private boolean approvalPromptActive;
     private volatile boolean prefetching;
 
     /**
@@ -489,7 +493,7 @@ public class PayActivity extends AppCompatActivity {
         } else {
             HceTokenVault.clear();
         }
-        startBleReceipt(token, maxAmount);
+        sendBleToken(token, maxAmount, payAmount, null);
 
         btnSimulate.setEnabled(false);
         btnSimulate.setText("Waiting for terminal tap...");
@@ -612,14 +616,15 @@ public class PayActivity extends AppCompatActivity {
 
     // ---------- BLE token / receipt channel ----------
 
-    private void startBleReceipt(String token, double maxAmount) {
-        stopBleReceipt();
-        if (token == null || token.isEmpty()) return;
+    /** Connects (or keeps) the BLE link while the Pay screen is open. */
+    private void ensureBleConnected() {
+        if (bleClient != null) return;
         if (!BleReceiptClient.hasPermissions(this)) {
-            pendingBleToken = token;
-            pendingBleMaxAmount = maxAmount;
-            ActivityCompat.requestPermissions(this,
-                    BleReceiptClient.requiredPermissions(), REQ_BLE_PERMISSIONS);
+            if (!blePermissionAsked) {
+                blePermissionAsked = true;
+                ActivityCompat.requestPermissions(this,
+                        BleReceiptClient.requiredPermissions(), REQ_BLE_PERMISSIONS);
+            }
             return;
         }
         bleClient = new BleReceiptClient(this, new BleReceiptClient.Listener() {
@@ -629,23 +634,176 @@ public class PayActivity extends AppCompatActivity {
             }
 
             @Override
+            public void onApprovalRequest(String requestId, String uid, double amount) {
+                handleApprovalRequest(requestId, uid, amount);
+            }
+
+            @Override
             public void onState(String state) {
-                // Progress only; the tap hint already explains what to do.
+                if (tvHint != null) tvHint.setText("Bluetooth: " + state);
             }
 
             @Override
             public void onError(String message) {
                 // Non-fatal: the HTTP poller below still detects the payment.
+                if (tvHint != null) {
+                    tvHint.setText("Bluetooth: " + message
+                            + "\nCard approval needs the phone connected.");
+                }
             }
         });
-        bleClient.start(token, maxAmount, payAmount);
+        bleClient.connect();
+    }
+
+    /** Sends a token to the terminal over BLE, if the link is up. */
+    private void sendBleToken(String token, double maxAmount, double amount, String requestId) {
+        BleReceiptClient client = bleClient;
+        if (client != null) {
+            client.sendToken(token, maxAmount, amount, requestId);
+        }
     }
 
     private void stopBleReceipt() {
-        pendingBleToken = null;
         BleReceiptClient client = bleClient;
         bleClient = null;
         if (client != null) client.stop();
+        approvalInProgress = false;
+        approvalPromptActive = false;
+        approvalRequestId = null;
+        approvalUid = null;
+    }
+
+    /**
+     * The ESP32 tapped a hardware card and cannot ask for a fingerprint itself,
+     * so it asks this phone over BLE before charging anything.
+     */
+    private void handleApprovalRequest(String requestId, String uid, double amount) {
+        if (isFinishing() || isDestroyed() || approvalInProgress) return;
+        approvalRequestId = requestId;
+        approvalUid = uid;
+        approvalAmount = amount;
+        approvalInProgress = true;
+        tvTapTitle.setText("Approve " + Store.rupeesWithPaise(amount));
+        tvHint.setText("Card detected on the terminal. Confirm to pay.");
+        if (Store.isSecurityEnabled(this)) {
+            showApprovalPrompt();
+        } else {
+            // Security off: approve without a fingerprint.
+            sendApprovalToken();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra("trigger_fingerprint", false)) {
+            if (Store.isSecurityEnabled(this)) {
+                showApprovalPrompt();
+            }
+        }
+    }
+
+    private void showApprovalPrompt() {
+        if (approvalPromptActive || isFinishing()) return;
+        BiometricManager bm = BiometricManager.from(this);
+        boolean canFingerprint = bm.canAuthenticate(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                == BiometricManager.BIOMETRIC_SUCCESS;
+        boolean canCredential = bm.canAuthenticate(
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL)
+                == BiometricManager.BIOMETRIC_SUCCESS;
+        if (!canFingerprint && !canCredential) {
+            approvalInProgress = false;
+            tvTapTitle.setText("Fingerprint unavailable");
+            Toast.makeText(this, "Set up a fingerprint or screen lock to approve.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        approvalPromptActive = true;
+        BiometricPrompt prompt = new BiometricPrompt(this, ContextCompat.getMainExecutor(this),
+                new BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationSucceeded(
+                            @NonNull BiometricPrompt.AuthenticationResult result) {
+                        approvalPromptActive = false;
+                        sendApprovalToken();
+                    }
+
+                    @Override
+                    public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                        approvalPromptActive = false;
+                        if (!approvalInProgress) return;
+                        approvalInProgress = false;
+                        Toast.makeText(PayActivity.this, "Approval cancelled",
+                                Toast.LENGTH_SHORT).show();
+                        tvTapTitle.setText("Approval cancelled");
+                        tvHint.setText("Tap the card on the terminal again to retry.");
+                    }
+                });
+        BiometricPrompt.PromptInfo.Builder info = new BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Accept Card Payment")
+                .setSubtitle("Touch the fingerprint sensor to accept the payment");
+        if (canFingerprint) {
+            info.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                    .setNegativeButtonText("Cancel");
+        } else {
+            info.setAllowedAuthenticators(BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+        }
+        prompt.authenticate(info.build());
+    }
+
+    /** Creates a token (online) or uses a prepared one (offline) and answers the terminal. */
+    private void sendApprovalToken() {
+        if (!approvalInProgress) return;
+        final String requestId = approvalRequestId;
+        final double amount = approvalAmount;
+        if (requestId == null || bleClient == null) {
+            Toast.makeText(this, "Terminal is not connected over Bluetooth.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        tvTapTitle.setText("Approving payment...");
+        PAYMENT_IO.execute(() -> {
+            String token = null;
+            double maxAmount = amount;
+            try {
+                ApiModels.CreateTapTokenRequest request = new ApiModels.CreateTapTokenRequest();
+                request.maxAmount = amount;
+                request.ttlSeconds = TOKEN_TTL_SECONDS;
+                Response<ApiModels.TapTokenResponse> response =
+                        Api.service(this).createTapToken(request).execute();
+                if (response.isSuccessful() && response.body() != null) {
+                    token = response.body().token;
+                    maxAmount = response.body().maxAmount;
+                }
+            } catch (Exception ignored) {
+                // Offline: fall through to a prepared tap.
+            }
+            if (token == null) {
+                OfflineTokens.Entry cached = OfflineTokens.take(amount);
+                if (cached != null) {
+                    token = cached.token;
+                    maxAmount = cached.maxAmount;
+                }
+            }
+            final String finalToken = token;
+            final double finalMax = maxAmount;
+            Api.onMain(() -> {
+                if (finalToken == null) {
+                    approvalInProgress = false;
+                    tvTapTitle.setText("Approval failed");
+                    Toast.makeText(PayActivity.this,
+                            "No internet and no saved tap to approve with.",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                sendBleToken(finalToken, finalMax, amount, requestId);
+                tvTapTitle.setText("Approved \u2014 finishing on terminal");
+                tvHint.setText("Keep the phone near the terminal.");
+            });
+        });
     }
 
     /** Terminal confirmed the payment over BLE: show success without polling. */
@@ -657,9 +815,11 @@ public class PayActivity extends AppCompatActivity {
             }
             return;
         }
-        if (!waitingForTap || launchingSuccess || isFinishing() || isDestroyed()) return;
+        if ((!waitingForTap && !approvalInProgress)
+                || launchingSuccess || isFinishing() || isDestroyed()) return;
 
         waitingForTap = false;
+        approvalInProgress = false;
         launchingSuccess = true;
         stopPolling();
         stopBleReceipt();
@@ -692,11 +852,8 @@ public class PayActivity extends AppCompatActivity {
         for (int result : grantResults) {
             if (result != PackageManager.PERMISSION_GRANTED) granted = false;
         }
-        String token = pendingBleToken;
-        double maxAmount = pendingBleMaxAmount;
-        pendingBleToken = null;
-        if (granted && token != null && waitingForTap) {
-            startBleReceipt(token, maxAmount);
+        if (granted) {
+            ensureBleConnected();
         }
     }
 
@@ -733,7 +890,6 @@ public class PayActivity extends AppCompatActivity {
     private void resetIdle() {
         stopPolling();
         cancelPrefetch();
-        stopBleReceipt();
         waitingForTap = false;
         creating = false;
         launchingSuccess = false;
@@ -764,12 +920,16 @@ public class PayActivity extends AppCompatActivity {
         }
         refresh();
         prefetchOfflineToken();
+        ensureBleConnected();
     }
 
     @Override
     protected void onPause() {
         resumed = false;
         super.onPause();
+        // Keep the link alive while the biometric prompt is in front; some
+        // devices pause the activity under the system dialog.
+        if (!approvalInProgress) stopBleReceipt();
         if (launchingSuccess) {
             stopPolling();
             return;
@@ -779,7 +939,6 @@ public class PayActivity extends AppCompatActivity {
             resetIdle();
         } else {
             HceTokenVault.clear();
-            stopBleReceipt();
         }
     }
 

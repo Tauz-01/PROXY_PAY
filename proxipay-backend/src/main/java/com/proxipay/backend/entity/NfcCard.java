@@ -94,6 +94,11 @@ public class NfcCard {
         return owner;
     }
 
+    /** Used only by the explicit, user-confirmed card claim flow. */
+    public void setOwner(User owner) {
+        this.owner = owner;
+    }
+
     public String getCardUid() {
         return cardUid;
     }

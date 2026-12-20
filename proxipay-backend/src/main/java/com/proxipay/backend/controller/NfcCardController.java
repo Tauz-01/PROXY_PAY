@@ -51,6 +51,18 @@ public class NfcCardController {
         return nfcCardService.linkFromPhone(principal.getId(), request);
     }
 
+    /**
+     * Explicitly moves a card that is linked to another account to the
+     * signed-in customer. The app must warn and confirm before calling this.
+     */
+    @PostMapping("/claim")
+    public NfcCardResponse claim(
+            @AuthenticationPrincipal AppUserPrincipal principal,
+            @Valid @RequestBody LinkNfcCardRequest request
+    ) {
+        return nfcCardService.claimFromPhone(principal.getId(), request);
+    }
+
     @PatchMapping("/{cardId}")
     public NfcCardResponse update(
             @AuthenticationPrincipal AppUserPrincipal principal,

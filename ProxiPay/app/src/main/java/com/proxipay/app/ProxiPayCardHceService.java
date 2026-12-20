@@ -1,5 +1,6 @@
 package com.proxipay.app;
 
+import android.content.Intent;
 import android.nfc.cardemulation.HostApduService;
 import android.os.Bundle;
 import android.util.Log;
@@ -109,6 +110,12 @@ public class ProxiPayCardHceService extends HostApduService {
             return SW_FILE_NOT_FOUND;
         }
         Log.d(TAG, "SELECT " + AID_HEX + " accepted (phone-as-card)");
+        if (Store.isSecurityEnabled(this)) {
+            Intent intent = new Intent(this, PayActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            intent.putExtra("trigger_fingerprint", true);
+            startActivity(intent);
+        }
         return SW_OK;
     }
 

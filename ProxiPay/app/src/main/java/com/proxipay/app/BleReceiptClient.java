@@ -68,6 +68,13 @@ public final class BleReceiptClient {
         /** Main thread. Only delivered for a receipt matching this session's nonce. */
         void onReceipt(Receipt receipt);
 
+        /**
+         * Main thread. The terminal tapped a hardware card and asks this phone
+         * to approve the charge ({@code requestId} must be echoed back with the
+         * token).
+         */
+        void onApprovalRequest(String requestId, String uid, double amount);
+
         /** Main thread. Human-readable progress, for logs/hints. */
         void onState(String state);
 
@@ -99,7 +106,9 @@ public final class BleReceiptClient {
     private BluetoothGatt gatt;
     private BluetoothGattCharacteristic tokenCharacteristic;
     private BluetoothGattCharacteristic receiptCharacteristic;
-    private byte[] tokenPayload;
+    /** Token queued before the notification subscription is ready. */
+    private byte[] pendingTokenPayload;
+    private boolean notificationsReady;
     private String nonce = "";
     private volatile boolean stopped;
     private volatile boolean connected;
@@ -132,20 +141,14 @@ public final class BleReceiptClient {
     }
 
     /**
-     * Starts scanning and sends {@code token} once the terminal is reached.
-     *
-     * @param maxAmount the token's authorization cap
-     * @param amount    the amount the customer actually entered (the terminal
-     *                  charges this, and the backend rejects it if it exceeds
-     *                  {@code maxAmount})
+     * Starts scanning and subscribes to terminal messages. The terminal may
+     * then send approval requests, and {@link #sendToken} can answer them.
      */
-    public void start(String token, double maxAmount, double amount) {
+    public void connect() {
         stopped = false;
         errorReported = false;
-        nonce = randomHex(8);
-        String json = "{\"token\":\"" + token + "\",\"maxAmount\":" + maxAmount
-                + ",\"amount\":" + amount + ",\"nonce\":\"" + nonce + "\"}";
-        tokenPayload = json.getBytes(StandardCharsets.UTF_8);
+        notificationsReady = false;
+        if (nonce.isEmpty()) nonce = randomHex(8);
 
         if (!hasPermissions(context)) {
             fail("Bluetooth permission not granted");
@@ -176,6 +179,31 @@ public final class BleReceiptClient {
                 .build();
         scanner.startScan(Collections.singletonList(filter), settings, scanCallback);
         state("Looking for the terminal over Bluetooth...");
+    }
+
+    /**
+     * Sends a payment token to the terminal, or queues it until the
+     * notification subscription is ready.
+     *
+     * @param maxAmount the token's authorization cap
+     * @param amount    the amount the customer actually entered (the terminal
+     *                  charges this, and the backend rejects it if it exceeds
+     *                  {@code maxAmount})
+     * @param requestId the approval request this answers, or null for a normal tap
+     */
+    public void sendToken(String token, double maxAmount, double amount, String requestId) {
+        if (token == null || token.isEmpty()) return;
+        String json = "{\"token\":\"" + token + "\",\"maxAmount\":" + maxAmount
+                + ",\"amount\":" + amount
+                + (requestId == null || requestId.isEmpty()
+                        ? "" : ",\"requestId\":\"" + requestId + "\"")
+                + ",\"nonce\":\"" + nonce + "\"}";
+        byte[] payload = json.getBytes(StandardCharsets.UTF_8);
+        if (notificationsReady && tokenCharacteristic != null && gatt != null) {
+            writeCharacteristic(gatt, tokenCharacteristic, payload);
+        } else {
+            pendingTokenPayload = payload;
+        }
     }
 
     /** Releases the scan/connection. Safe to call more than once. */
@@ -296,7 +324,12 @@ public final class BleReceiptClient {
                 fail("Bluetooth link too small (" + negotiatedMtu + " bytes)");
                 return;
             }
-            writeCharacteristic(g, tokenCharacteristic, tokenPayload);
+            notificationsReady = true;
+            if (pendingTokenPayload != null) {
+                byte[] payload = pendingTokenPayload;
+                pendingTokenPayload = null;
+                writeCharacteristic(g, tokenCharacteristic, payload);
+            }
         }
 
         @Override
@@ -327,6 +360,15 @@ public final class BleReceiptClient {
         if (stopped || value == null || value.length == 0) return;
         try {
             JSONObject o = new JSONObject(new String(value, StandardCharsets.UTF_8));
+            if ("APPROVAL_REQUEST".equals(o.optString("type", ""))) {
+                final String requestId = o.optString("requestId", "");
+                final String uid = o.optString("uid", "");
+                final double amount = o.optDouble("amount", 0);
+                main.post(() -> {
+                    if (!stopped) listener.onApprovalRequest(requestId, uid, amount);
+                });
+                return;
+            }
             Receipt receipt = new Receipt();
             receipt.status = o.optString("status", "");
             receipt.message = o.optString("message", "");

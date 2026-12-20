@@ -141,8 +141,13 @@ bool amountFromToken = false;
 
 // Auto pickup of the tap token created by the phone app after fingerprint.
 // Fast polling keeps the tap-to-payment delay low.
-const unsigned long TOKEN_POLL_INTERVAL_MS = 200UL;
+const unsigned long TOKEN_POLL_INTERVAL_MS = 100UL;
 unsigned long customerTokenExpiresAt = 0;
+// A phone in HCE mode has a random UID per tap, so it cannot be looked up as
+// a card. Remember the tap briefly and pay as soon as a token is armed.
+String pendingPhoneUid = "";
+unsigned long pendingPhoneAt = 0;
+const unsigned long PHONE_TAP_WAIT_MS = 20000UL;
 unsigned long lastTokenPollAt = 0;
 unsigned long suppressIdleDisplayUntil = 0;
 bool tokenWaitShown = false;
@@ -157,6 +162,12 @@ volatile bool bleDeviceConnected = false;
 volatile bool bleTokenPending = false;
 String blePendingToken = "";
 double blePendingAmount = 0.0;
+String blePendingRequestId = "";
+// Approval handshake: a hardware card tap asks the phone before charging.
+volatile bool approvalPending = false;
+String approvalUid = "";
+String approvalRequestId = "";
+unsigned long approvalDeadline = 0;
 #define BLE_DEVICE_NAME  "ProxiPay-Terminal"
 #define BLE_SERVICE_UUID "a1b2c3d4-0001-4a5b-8c9d-000000000001"
 #define BLE_TOKEN_UUID   "a1b2c3d4-0002-4a5b-8c9d-000000000001"
@@ -612,6 +623,23 @@ void processPayment(const String &uidHex) {
 
   handlePaymentResponse(code, payload);
   paymentInProgress = false;
+}
+
+// Pays a held ISO-DEP phone tap as soon as the app has armed a token.
+void pollPendingPhoneTap() {
+  if (pendingPhoneUid.length() == 0) return;
+  if (customerToken.length() > 0) {
+    String uid = pendingPhoneUid;
+    pendingPhoneUid = "";
+    showDisplayMessage("TOKEN READY\nRs." + String(saleAmount, 2) + "\nProcessing...");
+    processPayment(uid);
+    return;
+  }
+  if (millis() - pendingPhoneAt > PHONE_TAP_WAIT_MS) {
+    pendingPhoneUid = "";
+    showDisplayMessage("TAP TIMEOUT\nOpen Pay\nConfirm fingerprint");
+    suppressIdleDisplayUntil = millis() + 3000UL;
+  }
 }
 
 // ---------- One-time card registration (REGISTER <tapToken>) ----------
@@ -1597,13 +1625,15 @@ void parseGooptionText(const String &text, String &merchant, String &amount) {
   }
 }
 
-void readGooptionTag(const String &uidHex) {
+// Reads and displays the Gooption details stored on a Type 2 tag.
+// Returns true when the tag was a readable NDEF tag (nothing is charged).
+bool readGooptionTag(const String &uidHex) {
   uint8_t ccPage[16];
   if (!readPages(3, ccPage) || ccPage[0] != 0xE1) {
     Serial.println("Tag is not NDEF Type 2 formatted (or not readable).");
     showDisplayMessage("TAG NOT NDEF\nUse NTAG213/215/6\nor TAGWRITE to write");
     suppressIdleDisplayUntil = millis() + 4000UL;
-    return;
+    return false;
   }
   size_t capacity = (size_t)ccPage[2] * 8;
   if (capacity > sizeof(tagBuf)) capacity = sizeof(tagBuf);
@@ -1622,7 +1652,7 @@ void readGooptionTag(const String &uidHex) {
     Serial.println("Read failed: no data from tag.");
     showDisplayMessage("TAG READ FAILED\nTap tag again");
     suppressIdleDisplayUntil = millis() + 4000UL;
-    return;
+    return false;
   }
 
   // Find the NDEF TLV (0x03) and decode the first NDEF message.
@@ -1682,6 +1712,7 @@ void readGooptionTag(const String &uidHex) {
   }
   suppressIdleDisplayUntil = millis() + 6000UL;
   tokenWaitShown = true;
+  return gotNdef;
 }
 
 // =====================================================================
@@ -1697,6 +1728,7 @@ class BleServerCallbacks : public BLEServerCallbacks {
   }
   void onDisconnect(BLEServer *server) override {
     bleDeviceConnected = false;
+    approvalPending = false;
     Serial.println("BLE: phone disconnected, advertising again");
     BLEDevice::startAdvertising();
   }
@@ -1714,11 +1746,13 @@ class BleTokenCallbacks : public BLECharacteristicCallbacks {
     // Amount the customer entered; the backend still enforces the cap.
     double amount = doc["amount"] | maxAmount;
     const char *nonce = doc["nonce"] | "";
+    const char *reqId = doc["requestId"] | "";
     if (strlen(tok) < 20 || maxAmount < 1.0 || maxAmount > 10000.0) return;
     if (amount < 1.0) amount = maxAmount;
     if (amount > maxAmount) amount = maxAmount;
     blePendingToken = String(tok);
     blePendingAmount = amount;
+    blePendingRequestId = String(reqId);
     bleClientNonce = String(nonce);
     bleTokenPending = true;
     Serial.print("BLE token received, amount Rs.");
@@ -1780,8 +1814,48 @@ void pollBleToken() {
   customerTokenExpiresAt = millis() + 30000UL;
   paymentReference = newPaymentReference();
   tokenWaitShown = true;
-  showDisplayMessage("BLE TOKEN\nRs." + String(saleAmount, 2) + "\nProcessing...");
-  processPayment("");
+  if (approvalPending && blePendingRequestId == approvalRequestId) {
+    String uid = approvalUid;
+    approvalPending = false;
+    showDisplayMessage("APPROVED\nRs." + String(saleAmount, 2) + "\nProcessing...");
+    processPayment(uid);
+    return;
+  }
+  if (pendingPhoneUid.length() > 0) {
+    // The phone was tapped before the app was armed: pay now.
+    String uid = pendingPhoneUid;
+    pendingPhoneUid = "";
+    showDisplayMessage("TOKEN READY\nRs." + String(saleAmount, 2) + "\nProcessing...");
+    processPayment(uid);
+    return;
+  }
+  // Token armed; wait for the phone tap instead of charging on its own.
+  showDisplayMessage("TAP PHONE NOW\nRs." + String(saleAmount, 2) + "\nToken ready");
+}
+
+// Called on a hardware card tap while a phone is connected: ask the phone to
+// confirm (fingerprint when Security is on) before any money moves.
+bool requestBleApprovalIfConnected(const String &uidHex) {
+  if (!bleDeviceConnected) return false;
+  if (approvalPending) return true;  // already waiting; ignore further taps
+  if (saleAmount < 1.0 || saleAmount > 10000.0) saleAmount = 50.0;
+  approvalPending = true;
+  approvalUid = uidHex;
+  approvalRequestId = "APR-" + String((uint32_t)esp_random());
+  approvalDeadline = millis() + 20000UL;
+  bleNotifyReceipt("{\"type\":\"APPROVAL_REQUEST\",\"requestId\":\""
+                   + approvalRequestId + "\",\"uid\":\"" + uidHex
+                   + "\",\"amount\":" + String(saleAmount, 2) + "}");
+  showDisplayMessage("APPROVE ON PHONE\nRs." + String(saleAmount, 2) + "\nFingerprint");
+  return true;
+}
+
+void pollBleApprovalTimeout() {
+  if (!approvalPending) return;
+  if ((long)(millis() - approvalDeadline) < 0) return;
+  approvalPending = false;
+  showDisplayMessage("APPROVAL TIMEOUT\nTap card again");
+  suppressIdleDisplayUntil = millis() + 4000UL;
 }
 
 #else
@@ -1794,6 +1868,13 @@ void setupBle() {
 }
 
 void pollBleToken() {
+}
+
+bool requestBleApprovalIfConnected(const String &uidHex) {
+  return false;
+}
+
+void pollBleApprovalTimeout() {
 }
 
 #endif
@@ -1864,6 +1945,8 @@ void loop() {
   ensureWiFi();
   pollPendingTapToken();
   pollBleToken();
+  pollBleApprovalTimeout();
+  pollPendingPhoneTap();
 
   // Reader health check / re-init every 3 s.
   static uint32_t lastReaderCheck = 0;
@@ -1910,6 +1993,9 @@ void loop() {
 
   // Type 2 tags (NTAG213/215/216, MIFARE Ultralight) report SAK 0x00.
   bool isType2Tag = (sak == 0x00);
+  // SAK bit 0x20 = ISO-DEP (ISO/IEC 14443-4): phones in HCE mode, DESFire, ...
+  // A phone's UID is random per tap, so it can only be paid with a token.
+  bool isIsoDepPhone = (sak & 0x20) != 0;
 
   if (tagMode == TAG_MODE_WRITER || tagWriteOnce) {
     if (isType2Tag) {
@@ -1920,18 +2006,31 @@ void loop() {
       showDisplayMessage("WRITE MODE\nTap NTAG tag only\nSend TERMINAL");
     }
   } else if (registrationToken.length() > 0) {
-    registerCard(uidHex);
+    if (isIsoDepPhone) {
+      Serial.println("Phone HCE UID is random per tap; it cannot be registered.");
+      showDisplayMessage("PHONE NOT A CARD\nUse Pay instead");
+    } else {
+      registerCard(uidHex);
+    }
   } else if (customerToken.length() > 0) {
     // Phone confirmed with fingerprint: pay with the token
     processPayment(uidHex);
+  } else if (isType2Tag && readGooptionTag(uidHex)) {
+    // NTAG/Ultralight with NDEF details: show them, never charge here.
+  } else if (isType2Tag && processOfflineStoredValuePayment(uidHex)) {
+    // ⚡ Stored-value offline card balance handled on card memory.
+  } else if (isIsoDepPhone) {
+    // Phone tap without an armed token: hold it instead of posting a UID
+    // that can never identify an account.
+    pendingPhoneUid = uidHex;
+    pendingPhoneAt = millis();
+    showDisplayMessage("PHONE TAP\nOpen Pay + confirm\nThen tap again");
+  } else if (requestBleApprovalIfConnected(uidHex)) {
+    // Phone connected: it must approve (fingerprint when Security is on)
+    // before the wallet is charged. Nothing is deducted here.
   } else {
-    // ⚡ METHOD 1: Try Stored-Value Offline Card Balance First (~20ms ultra-fast tap)
-    if (isType2Tag && processOfflineStoredValuePayment(uidHex)) {
-      // Handled 100% offline directly on card memory!
-    } else {
-      // Fallback to online registered physical card lookup via Spring Boot backend
-      processPayment(uidHex);
-    }
+    // No phone nearby: registered physical card lookup via the backend.
+    processPayment(uidHex);
   }
 
   // Halt the card so the same tap is not processed twice while it stays on
