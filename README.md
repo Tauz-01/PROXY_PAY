@@ -1,6 +1,6 @@
 # ProxiPay - Contactless & Stored-Value Payment System
 
-> **Primary Artifact**: The resultant compiled Android application binary is **`ProxyPay.apk`** (available as `ProxiPay-final.apk` / `ProxiPay-debug.apk` in the root repository and attached releases on GitHub: `https://github.com/Tauz-01/PROXY_PAY.git`).
+> **Primary Artifact**: The resultant compiled Android application binary is **`ProxiPay-final.apk`** in the root repository (also attached to GitHub releases: `https://github.com/Tauz-01/PROXY_PAY.git`). Build `ProxiPay-debug.apk` locally from `/ProxiPay` when needed.
 
 ---
 
@@ -69,22 +69,29 @@
 
 ### 1. Running the Backend
 From `proxipay-backend`:
-```bash
-# Run with local H2 database (Port 8081)
-mvn spring-boot:run -Dspring-boot.run.profiles=h2
+```powershell
+# Run with local H2 database (default port 8080)
+mvn spring-boot:run "-Dspring-boot.run.profiles=h2"
 
-# Or run with default PostgreSQL (Port 8080)
+# Or run with default PostgreSQL (port 8080)
 mvn spring-boot:run
 ```
+Health check: `http://localhost:8080/api/health`. On the current dev Wi‑Fi (`ZTE-2.4G`) the PC is `192.168.1.22`, so phones/ESP32 use `http://192.168.1.22:8080/`. If the PC's IP changes, update the app's **Profile → Backend server** field and the ESP32 `BACKEND_URL`, then re-upload the sketch.
 
-### 2. Building / Installing the Android App (`ProxyPay.apk`)
-- Download the pre-built `ProxyPay.apk` (`ProxiPay-final.apk` / `ProxiPay-debug.apk`) directly from the root of the repository.
+### 2. Building / Installing the Android App
+- Install the pre-built `ProxiPay-final.apk` from the root of the repository.
 - Alternatively, open the `/ProxiPay` directory in Android Studio and select **Run > Build APK**.
+- The app's default backend URL (see `Store.DEFAULT_BACKEND_URL`) is `http://192.168.1.22:8080/`. Change it in the app under **Profile → Backend server** if the PC IP changes.
 
 ### 3. Flashing the ESP32 Terminal
 - Open `esp32/ProxiPayTerminal/ProxiPayTerminal.ino` in Arduino IDE or PlatformIO.
-- Copy `secrets.example.h` to `secrets.h` and configure Wi-Fi credentials and Backend URL.
-- Upload to ESP32 board.
+- The firmware connects **only** to the 2.4 GHz Wi‑Fi `ZTE-2.4G` (no fallback SSID) and calls `http://192.168.1.22:8080`.
+- Update `WIFI_SSID`, `WIFI_PASS` and `BACKEND_URL` at the top of the sketch if needed, then upload to the ESP32 board.
+
+### 4. Local Network Checklist
+- PC, phone and ESP32 must all be on the same 2.4 GHz network (`ZTE-2.4G`).
+- Allow inbound TCP **8080** in Windows Firewall.
+- If the Android app shows `Cannot reach backend at ...`: open the shown URL in the phone browser and add `/api/health`; restart the app after starting/restarting the backend. The ESP32 polls `/api/terminal/pending-tap-token` automatically once Wi‑Fi is connected.
 
 ---
 

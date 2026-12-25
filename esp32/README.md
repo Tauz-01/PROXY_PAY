@@ -59,20 +59,16 @@ Board: **ESP32 Dev Module** (Arduino ESP32 core 2.x or 3.x).
 Edit the 5 values at the top of `ProxiPayTerminal/ProxiPayTerminal.ino`
 (also mirrored in `ProxiPayTerminal/secrets.example.h`):
 
-- Wi-Fi name/password (2.4 GHz only). Primary is the phone hotspot
-  (`Taus`), with `ZTE-2.4G` as automatic fallback. **The hotspot must be
-  2.4 GHz** (5 GHz-only hotspot cannot be joined by ESP32; set hotspot band to
-  2.4 GHz or connect PC + phone + ESP32 to `ZTE-2.4G`).
-- `BACKEND_URL`: PC LAN IP + port. The `h2` backend profile uses **8081**
-  (Apache/XAMPP already occupies 8080). Primary example:
-  `http://10.102.67.187:8081`; fallback for `ZTE-2.4G`:
-  `http://192.168.1.7:8081`. The PC IP can change with Wi-Fi; update it and
+- Wi-Fi name/password: **only** the 2.4 GHz network `ZTE-2.4G`. There is no
+  fallback SSID, so PC, phone and ESP32 must all be on `ZTE-2.4G`.
+- `BACKEND_URL`: PC LAN IP + port. Current PC on `ZTE-2.4G`:
+  `http://192.168.1.22:8080`. The PC IP can change with Wi-Fi; update it and
   re-upload the sketch if it does.
 - `TERMINAL_ID` + `TERMINAL_KEY`: register a terminal first, e.g. from Postman
   (`Terminals -> Register terminal`) or curl with a user JWT:
 
 ```bash
-curl -X POST http://localhost:8081/api/terminals \
+curl -X POST http://localhost:8080/api/terminals \
   -H "Authorization: Bearer <JWT>" \
   -H "Content-Type: application/json" \
   -d '{"name":"Bench Terminal","location":"Desk"}'
@@ -86,12 +82,12 @@ Save the returned `terminalId` and `apiKey` (the key is shown only once).
 
    ```powershell
    cd E:\ProxiPay-Android\proxipay-backend
-   mvn spring-boot:run -Dspring-boot.run.profiles=h2
+   $env:SERVER_PORT='8080'; mvn spring-boot:run "-Dspring-boot.run.profiles=h2"
    ```
 
-   Check `http://localhost:8081/api/health` on the PC.
+   Check `http://localhost:8080/api/health` on the PC.
 
-2. Allow inbound TCP 8081 in Windows Firewall (same Wi-Fi network only).
+2. Allow inbound TCP 8080 in Windows Firewall (same Wi-Fi network only).
 3. Flash `ProxiPayTerminal.ino` and open Serial Monitor at 115200 baud. Expect:
 
    ```

@@ -93,17 +93,13 @@
 #include <BLE2902.h>
 #endif
 
-// ======================= EDIT THESE 5 VALUES =======================
-// Primary network (the PC and phone hotspot). ESP32 needs a 2.4 GHz SSID.
-#define WIFI_SSID     "DESKTOP-C5UM7L5 1122"
-#define WIFI_PASS     "0H2}9d25"
-#define BACKEND_URL   "http://192.168.137.1:8081"  // PC LAN IP + port, no trailing slash
+// ======================= EDIT THESE VALUES =======================
+// Only network: ZTE-2.4G is the single 2.4 GHz Wi-Fi shared by PC, phone and ESP32.
+#define WIFI_SSID     "ZTE-2.4G"
+#define WIFI_PASS     "12345678"
+#define BACKEND_URL   "http://192.168.1.22:8080"  // PC LAN IP + port, no trailing slash
 #define TERMINAL_ID   "TML-41C5D4C5C22B"
 #define TERMINAL_KEY  "JJ232gdgapsQYftWjLg2VBVrOvS--QoptLKf0h6bJTE"
-// Fallback 2.4 GHz router used previously (tried automatically if primary fails).
-#define WIFI_SSID_2   "DESKTOP-C5UM7L5 1122"
-#define WIFI_PASS_2   "0H2}9d25"
-#define BACKEND_URL_2 "http://192.168.137.1:8081"
 // ===================================================================
 
 // Set to 1 after connecting a DFPlayer Mini (track 0001.mp3 = success announcement).
@@ -174,13 +170,13 @@ unsigned long approvalDeadline = 0;
 #define BLE_RECEIPT_UUID "a1b2c3d4-0003-4a5b-8c9d-000000000001"
 #endif
 
-// Backend discovery: first try the configured URLs, then (if the PC IP
-// changed) scan the local /24 subnet on TCP port 8081 for /api/health.
+// Backend discovery: first try the configured URL, then (if the PC IP
+// changed) scan the local /24 subnet on TCP port 8080 for /api/health.
 String resolvedBackendUrl = "";
 unsigned long lastWifiAttemptAt = 0;
 unsigned long lastDiscoveryAt = 0;
 int consecutiveBackendFailures = 0;
-const uint16_t BACKEND_PORT = 8081;
+const uint16_t BACKEND_PORT = 8080;
 
 // ---- Gooption tag writer / reader state ----
 enum TagMode {
@@ -274,8 +270,7 @@ bool backendHealthy(const String &base) {
 }
 
 String configuredBackendUrl() {
-  String connected = WiFi.SSID();
-  String base = (connected == String(WIFI_SSID)) ? String(BACKEND_URL) : String(BACKEND_URL_2);
+  String base = String(BACKEND_URL);
   while (base.endsWith("/")) base.remove(base.length() - 1);
   return base;
 }
@@ -293,28 +288,15 @@ void resolveBackend(bool force) {
   if (WiFi.status() != WL_CONNECTED) return;
   lastDiscoveryAt = millis();
 
-  String candidates[3] = {
-    configuredBackendUrl(),
-    String(BACKEND_URL),
-    String(BACKEND_URL_2)
-  };
-  for (uint8_t i = 0; i < 3; i++) {
-    String base = candidates[i];
-    while (base.endsWith("/")) base.remove(base.length() - 1);
-    bool duplicate = false;
-    for (uint8_t j = 0; j < i; j++) {
-      if (candidates[j] == base) duplicate = true;
-    }
-    if (duplicate || base.length() == 0) continue;
-    if (backendHealthy(base)) {
-      resolvedBackendUrl = base;
-      Serial.print("Backend found: ");
-      Serial.println(resolvedBackendUrl);
-      return;
-    }
+  String configured = configuredBackendUrl();
+  if (configured.length() > 0 && backendHealthy(configured)) {
+    resolvedBackendUrl = configured;
+    Serial.print("Backend found: ");
+    Serial.println(resolvedBackendUrl);
+    return;
   }
 
-  // Configured IPs did not answer (PC IP changed). Scan this subnet on 8081.
+  // Configured IP did not answer (PC IP changed). Scan this subnet on 8080.
   Serial.println("Configured backend unreachable. Scanning local network for PC...");
   showDisplayMessage("SEARCHING PC\nSame Wi-Fi needed\n2.4 GHz only");
   IPAddress local = WiFi.localIP();
@@ -352,10 +334,6 @@ void ensureWiFi() {
   WiFi.mode(WIFI_STA);
   showDisplayMessage("CONNECTING WIFI\n" + clip(String(WIFI_SSID), 21));
   bool ok = connectWiFi(WIFI_SSID, WIFI_PASS, 8000);
-  if (!ok) {
-    showDisplayMessage("TRYING WIFI\n" + clip(String(WIFI_SSID_2), 21));
-    ok = connectWiFi(WIFI_SSID_2, WIFI_PASS_2, 8000);
-  }
   if (ok) {
     WiFi.setSleep(false); // keep the radio hot for low-latency payment requests
     lastWifiAttemptAt = 0;
@@ -373,7 +351,9 @@ void ensureWiFi() {
       showDisplayMessage("WIFI OK\n" + WiFi.localIP().toString() + "\nPC NOT FOUND");
     }
   } else {
-    Serial.println("Wi-Fi FAILED. ESP32 needs a 2.4 GHz network matching the PC/phone (Taus hotspot must be 2.4 GHz or connect all to ZTE-2.4G).");
+    Serial.print("Wi-Fi FAILED. ESP32 connects only to 2.4 GHz network ");
+    Serial.print(WIFI_SSID);
+    Serial.println(". Make sure PC and phone are on the same Wi-Fi.");
     showDisplayMessage("WIFI FAILED\nNeed 2.4 GHz\nCheck SSID/IP");
   }
 }

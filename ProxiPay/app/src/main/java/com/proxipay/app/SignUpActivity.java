@@ -74,7 +74,7 @@ public class SignUpActivity extends AppCompatActivity {
 
         new MaterialAlertDialogBuilder(this)
                 .setTitle("Backend server URL")
-                .setMessage("Emulator: " + Store.DEFAULT_BACKEND_URL + "\nPhone: http://<PC-LAN-IP>:8081/")
+                .setMessage("Emulator: " + Store.DEFAULT_BACKEND_URL + "\nPhone: http://<PC-LAN-IP>:8080/")
                 .setView(wrap)
                 .setPositiveButton("Save", (d, w) -> {
                     boolean switched = Store.setBackendUrl(this, input.getText().toString());

@@ -1,12 +1,12 @@
 # Local dev profile that runs the backend on an embedded H2 file database
-# instead of PostgreSQL. Start with:
-#   mvn spring-boot:run -Dspring-boot.run.profiles=h2
+# instead of PostgreSQL. Start with (quote the -D in PowerShell):
+#   mvn spring-boot:run "-Dspring-boot.run.profiles=h2"
 # or:
 #   java -jar target\proxipay-backend-0.0.1-SNAPSHOT.jar --spring.profiles.active=h2
 # Data is stored in .\data\proxipay.mv.db and survives restarts.
-# Uses port 8081 by default because Apache/XAMPP commonly occupies 8080.
+# Uses port 8080 by default to match the Android app and ESP32 terminal defaults.
 server:
-  port: ${SERVER_PORT:8081}
+  port: ${SERVER_PORT:8080}
 
 # One INFO line per /api/** call (method, path, status, duration, auth/terminal
 # header presence) is written by RequestLoggingFilter to this console log.

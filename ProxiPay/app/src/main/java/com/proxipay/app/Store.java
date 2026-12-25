@@ -50,8 +50,8 @@ public class Store {
     }
 
     // ---------- backend session ----------
-    /** Android emulator reaches the PC host through 10.0.2.2. */
-    public static final String DEFAULT_BACKEND_URL = "http://192.168.14.139:8081/";
+    /** Default local backend for the current dev LAN (PC 192.168.1.22, H2 profile on 8080). */
+    public static final String DEFAULT_BACKEND_URL = "http://192.168.1.22:8080/";
 
     public static String getToken(Context c) {
         return sp(c).getString("token", "");

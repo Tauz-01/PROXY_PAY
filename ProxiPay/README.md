@@ -36,13 +36,14 @@
 The app talks to the Spring Boot backend in `..\proxipay-backend`.
 
 1. Start the backend without PostgreSQL:
-   `cd ..\proxipay-backend` then `mvn spring-boot:run -Dspring-boot.run.profiles=h2`
-   (listens on port 8081; health: `http://localhost:8081/api/health`).
+   `cd ..\proxipay-backend` then `mvn spring-boot:run "-Dspring-boot.run.profiles=h2"`
+   (listens on port 8080; health: `http://localhost:8080/api/health`).
 2. Base URL defaults:
-   - Android emulator: `http://10.0.2.2:8081/` (works out of the box).
-   - Physical phone: same Wi-Fi as the PC, then in the app go to
-     Profile > Backend server and enter `http://<PC-LAN-IP>:8081/`
-     (find the IP with `ipconfig`). Allow inbound TCP 8081 in Windows Firewall.
+   - `Store.DEFAULT_BACKEND_URL` is `http://192.168.1.22:8080/` (current PC LAN IP on `ZTE-2.4G`).
+   - Physical phone: same Wi‑Fi as the PC (`ZTE-2.4G`), or change it in the app via
+     Profile > Backend server to `http://<PC-LAN-IP>:8080/`
+     (find the IP with `ipconfig`). Allow inbound TCP 8080 in Windows Firewall.
+   - Android emulator: `http://10.0.2.2:8080/` reaches the PC host.
 3. Sign up now asks for a password (8+ characters). If the phone number is
    already registered on the backend, the same password logs in instead.
 4. Wired to the backend: balance, top-ups (POST /api/wallet/add-money),

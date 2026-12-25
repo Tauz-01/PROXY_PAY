@@ -4,9 +4,9 @@
 #define WIFI_SSID "YOUR_WIFI_NAME"          // must be a 2.4 GHz network (ESP32 has no 5 GHz)
 #define WIFI_PASS "YOUR_WIFI_PASSWORD"
 
-// PC LAN IP + backend port (H2 profile uses 8081). Find it with ipconfig.
-// Phone and ESP32 must be on the same Wi-Fi network as the PC.
-#define BACKEND_URL "http://192.168.1.100:8081"
+// PC LAN IP + backend port. Find the PC's IP with ipconfig.
+// Phone and ESP32 must be on the same 2.4 GHz Wi-Fi network as the PC.
+#define BACKEND_URL "http://192.168.1.100:8080"
 
 // Register a terminal (Postman -> Terminals -> Register terminal) and paste the
 // terminalId and the one-time apiKey here.

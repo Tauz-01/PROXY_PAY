@@ -62,15 +62,15 @@ psql -U postgres -c "CREATE DATABASE proxipay OWNER proxipay;"
 
 If PostgreSQL is not installed, start the backend with the embedded H2 profile
 (`application-h2.yml`). Data is stored in `proxipay-backend\data\proxipay.mv.db`
-and survives restarts. The H2 profile listens on **8081** by default because
-Apache/XAMPP often occupies 8080.
+and survives restarts. The H2 profile listens on **8080** by default to match the
+Android app and ESP32 firmware.
 
 ```powershell
 cd E:\ProxiPay-Android\proxipay-backend
-mvn spring-boot:run -Dspring-boot.run.profiles=h2
+mvn spring-boot:run "-Dspring-boot.run.profiles=h2"
 ```
 
-Health check: `GET http://localhost:8081/api/health`. To use another port, set
+Health check: `GET http://localhost:8080/api/health`. To use another port, set
 `SERVER_PORT`. To wipe the local H2 data, stop the backend and delete the
 `data\` folder.
 
